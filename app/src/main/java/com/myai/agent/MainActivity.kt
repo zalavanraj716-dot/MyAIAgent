@@ -36,6 +36,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusPill: TextView
 
     private var localRecognizer: SpeechRecognizer? = null
+    private var isLocalMicOn = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,6 +58,10 @@ class MainActivity : AppCompatActivity() {
 
         AIControlService.onStateChange = {
             runOnUiThread { refreshAllStatuses() }
+        }
+
+        AIControlService.onMicStateChange = { active ->
+            runOnUiThread { updateMicButtonUI(active) }
         }
 
         val root = LinearLayout(this).apply {
@@ -209,8 +214,7 @@ class MainActivity : AppCompatActivity() {
             isFocusable = true
             setPadding(dp(14), dp(9), dp(14), dp(9))
             background = makePill("#3B0764", "#A855F7", 24f)
-            addPressEffect(this)
-            setOnClickListener { handleMicButtonClick() }
+                        setOnClickListener { handleMicButtonClick() }
         }
 
         val btnSend = TextView(this).apply {
@@ -222,8 +226,7 @@ class MainActivity : AppCompatActivity() {
             isFocusable = true
             setPadding(dp(15), dp(9), dp(15), dp(9))
             background = makePill("#2563EB", "#60A5FA", 24f)
-            addPressEffect(this)
-            setOnClickListener {
+                        setOnClickListener {
                 val msg = inputBox.text.toString().trim()
                 if (msg.isNotEmpty()) {
                     inputBox.text.clear()
@@ -333,6 +336,20 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun updateMicButtonUI(isOn: Boolean) {
+        if (isOn) {
+            btnMic.text = "🔴 ON"
+            btnMic.setTextColor(Color.WHITE)
+            btnMic.background = makePill("#991B1B", "#EF4444", 24f)
+            setStatus("Mic ON...", "#4ADE80")
+        } else {
+            btnMic.text = "🎤"
+            btnMic.setTextColor(Color.WHITE)
+            btnMic.background = makePill("#3B0764", "#A855F7", 24f)
+            setStatus("Ready", "#38BDF8")
+        }
+    }
+
     private fun handleMicButtonClick() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED) {
@@ -342,6 +359,22 @@ class MainActivity : AppCompatActivity() {
         val service = AIControlService.instance
         val canDraw = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
 
+        // Jo mic chalu hoy to tap karta j OFF kari do
+        if (isLocalMicOn) {
+            isLocalMicOn = false
+            try { localRecognizer?.cancel(); localRecognizer?.destroy() } catch (_: Exception) {}
+            localRecognizer = null
+            updateMicButtonUI(false)
+            return
+        }
+        if (service != null && AIControlService.isMicActiveNow) {
+            service.stopManualListening()
+            updateMicButtonUI(false)
+            return
+        }
+
+        // Mic OFF hoy to ON kari do
+        updateMicButtonUI(true)
         if (service != null && canDraw) {
             service.triggerAssistantPopupManually()
         } else {
@@ -355,19 +388,20 @@ class MainActivity : AppCompatActivity() {
             localRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
             localRecognizer?.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    setStatus("Listening...", "#4ADE80")
-                    btnMic.text = "🔴"
+                    isLocalMicOn = true
+                    updateMicButtonUI(true)
                 }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() { btnMic.text = "🎤" }
+                override fun onEndOfSpeech() { isLocalMicOn = false; updateMicButtonUI(false) }
                 override fun onError(error: Int) {
-                    btnMic.text = "🎤"
-                    setStatus("Ready", "#38BDF8")
+                    isLocalMicOn = false
+                    updateMicButtonUI(false)
                 }
                 override fun onResults(results: Bundle?) {
-                    btnMic.text = "🎤"
+                    isLocalMicOn = false
+                    updateMicButtonUI(false)
                     val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim() ?: ""
                     if (spoken.isNotEmpty()) sendTextCommand(spoken) else setStatus("Ready", "#38BDF8")
@@ -462,7 +496,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         val wakeOn = AIControlService.isWakeWordEnabled && isAccessOn
-        btnWakeWord.text = if (wakeOn) "🟢 Hi Pari" else "⚪ Hi Pari"
+        btnWakeWord.text = if (wakeOn) "🟢 Pari ON" else "⚪ Pari OFF"
         btnWakeWord.setTextColor(Color.parseColor(if (wakeOn) "#4ADE80" else "#CBD5E1"))
         btnWakeWord.background = makePill(if (wakeOn) "#052E16" else "#1E293B", if (wakeOn) "#22C55E" else "#475569", 16f)
     }
@@ -563,8 +597,7 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
             setPadding(dp(6), dp(10), dp(6), dp(10))
-            addPressEffect(this)
-            setOnClickListener { onClick() }
+                        setOnClickListener { onClick() }
         }
     }
 

@@ -61,6 +61,8 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         var isWakeWordEnabled: Boolean = false
         var onChatSync: ((userMsg: String, pariReply: String, actionTag: String?) -> Unit)? = null
         var onStateChange: (() -> Unit)? = null
+        var onMicStateChange: ((Boolean) -> Unit)? = null
+        var isMicActiveNow: Boolean = false
         private const val CHANNEL_ID = "pari_voice_channel"
         private const val NOTIF_ID = 1001
     }
@@ -183,6 +185,19 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
             stopSilentVadGate()
             cleanupRecognizer()
             stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+    }
+
+    fun stopManualListening() {
+        handler.post {
+            isListeningForCommand = false
+            isMicActiveNow = false
+            cleanupRecognizer()
+            hideAssistantPopup()
+            onMicStateChange?.invoke(false)
+            if (isWakeWordEnabled && !isSpeaking) {
+                handler.postDelayed({ startSilentVadGate() }, 400L)
+            }
         }
     }
 
@@ -504,6 +519,8 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                 speechRecognizer?.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
                         isRecognizerBusy = true
+                        isMicActiveNow = true
+                        onMicStateChange?.invoke(true)
                         if (isListeningForCommand) {
                             updateAssistantPopup("🎤 સાંભળું છું... બોલો!", null, null, null)
                         }
@@ -514,10 +531,14 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {
                         isRecognizerBusy = false
+                        isMicActiveNow = false
+                        onMicStateChange?.invoke(false)
                     }
 
                     override fun onError(error: Int) {
                         isRecognizerBusy = false
+                        isMicActiveNow = false
+                        onMicStateChange?.invoke(false)
                         cleanupRecognizer()
                         if (isListeningForCommand) {
                             isListeningForCommand = false
@@ -538,6 +559,8 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
 
                     override fun onResults(results: Bundle?) {
                         isRecognizerBusy = false
+                        isMicActiveNow = false
+                        onMicStateChange?.invoke(false)
                         cleanupRecognizer()
                         val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()?.trim() ?: ""
