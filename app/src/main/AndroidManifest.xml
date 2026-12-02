@@ -30,6 +30,17 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".AssistActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".AIControlService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"

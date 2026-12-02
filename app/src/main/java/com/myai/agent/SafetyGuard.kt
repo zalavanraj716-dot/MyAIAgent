@@ -2,28 +2,38 @@ package com.myai.agent
 
 object SafetyGuard {
 
-    private val RESTRICTED_PACKAGES = setOf(
+    private val UPI_BANKING_PACKAGES = setOf(
         "com.google.android.apps.nbu.paisa.user",
         "com.phonepe.app",
         "net.one97.paytm",
         "in.org.npci.upiapp",
-        "com.whatsapp"
+        "com.dreamplug.androidapp",
+        "in.amazon.mShop.android.shopping",
+        "com.sbi.lotusintouch",
+        "com.sbi.SBIFreedomPlus",
+        "com.snapwork.hdfc",
+        "com.csam.icici.bank.imobile",
+        "com.axis.mobile",
+        "com.msf.kbank.mobile",
+        "com.bankofbaroda.mconnect"
     )
 
-    private val SENSITIVE_KEYWORDS = listOf(
-        "pay", "send", "delete", "remove", "uninstall",
-        "transfer", "confirm", "buy", "order", "upi", "pin", "erase"
+    private val UPI_KEYWORDS = listOf(
+        "gpay", "google pay", "phonepe", "paytm", "bhim",
+        "upi", "cred", "yono", "netbanking", "upi pin"
     )
+
+    fun isUpiBlocked(packageName: String, text: String = ""): Boolean {
+        val pkgLower = packageName.lowercase()
+        val textLower = text.lowercase()
+        if (UPI_BANKING_PACKAGES.contains(packageName) ||
+            pkgLower.contains("bank") || pkgLower.contains("upi") || pkgLower.contains("paisa")) {
+            return true
+        }
+        return UPI_KEYWORDS.any { textLower.contains(it) }
+    }
 
     fun needsConfirmation(packageName: String, actionText: String): Boolean {
-        val textLower = actionText.lowercase()
-        if (RESTRICTED_PACKAGES.contains(packageName) &&
-            SENSITIVE_KEYWORDS.any { textLower.contains(it) }) {
-            return true
-        }
-        if (SENSITIVE_KEYWORDS.any { textLower.contains(it) }) {
-            return true
-        }
-        return false
+        return isUpiBlocked(packageName, actionText)
     }
 }

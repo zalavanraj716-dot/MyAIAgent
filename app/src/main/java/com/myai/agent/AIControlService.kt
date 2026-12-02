@@ -17,7 +17,11 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -30,6 +34,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -47,6 +52,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
+import kotlin.math.sqrt
 
 class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
 
@@ -59,21 +65,16 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         private const val NOTIF_ID = 1001
     }
 
-    private val VOICE_ID = "RDWdsTU6N02BFftbIEAp"
     private val httpClient = OkHttpClient()
     private val handler = Handler(Looper.getMainLooper())
 
     private var windowManager: WindowManager? = null
-    private var miniPillView: LinearLayout? = null
     private var assistantPopupView: LinearLayout? = null
 
     private var tvPopupStatus: TextView? = null
     private var tvPopupUserText: TextView? = null
     private var tvPopupReplyText: TextView? = null
     private var tvPopupStepText: TextView? = null
-    private var safetyButtonRow: LinearLayout? = null
-    private var btnSafetyYes: TextView? = null
-    private var btnSafetyNo: TextView? = null
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
@@ -82,7 +83,9 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
     private var isListeningForCommand = false
     private var isSpeaking = false
     private var isRecognizerBusy = false
-    private var ignoreNextError = false
+
+    @Volatile private var vadRunning = false
+    private var vadThread: Thread? = null
 
     private var autoScrollRunnable: Runnable? = null
     private var autoClosePopupRunnable: Runnable? = null
@@ -96,18 +99,17 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         val prefs = getSharedPreferences("MyAIPrefs", Context.MODE_PRIVATE)
         isWakeWordEnabled = prefs.getBoolean("wake_word_enabled", false)
 
-        showMiniPill()
         if (isWakeWordEnabled) {
             startForegroundMicService()
-            scheduleNextListen(300L)
+            startSilentVadGate()
         }
         onStateChange?.invoke()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         stopAutoScroll()
+        stopSilentVadGate()
         cleanupRecognizer()
-        removeMiniPill()
         hideAssistantPopup()
         stopForeground(STOP_FOREGROUND_REMOVE)
         tts?.shutdown()
@@ -136,7 +138,7 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         val manager = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Pari AI Background Voice",
+            "Pari AI Voice Standby",
             NotificationManager.IMPORTANCE_LOW
         )
         manager.createNotificationChannel(channel)
@@ -148,8 +150,8 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         )
 
         val notif = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("✨ Pari AI Active")
-            .setContentText("'Hi Pari' bolo — game tya thi khulse!")
+            .setContentTitle("✨ Pari AI Standby")
+            .setContentText("'Hi Pari' bolo — popup khulse!")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openIntent)
             .setOngoing(true)
@@ -162,7 +164,7 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                 startForeground(NOTIF_ID, notif)
             }
         } catch (e: Exception) {
-            Log.e("AIControlService", "Foreground start failed: ${e.message}")
+            Log.e("AIControlService", "Foreground error: ${e.message}")
         }
     }
 
@@ -175,18 +177,19 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         if (enabled) {
             startForegroundMicService()
             isListeningForCommand = false
-            cancelAndStartListening(200L)
+            startSilentVadGate()
         } else {
             isListeningForCommand = false
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSilentVadGate()
             cleanupRecognizer()
+            stopForeground(STOP_FOREGROUND_REMOVE)
         }
     }
 
     fun triggerAssistantPopupManually() {
         handler.post {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "Pehla 'Float' permission ON karo!", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Pehla Display Over Other Apps allow karo!", Toast.LENGTH_LONG).show()
                 val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
@@ -195,70 +198,98 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
             }
             stopAutoScroll()
             cancelAutoClose()
+            stopSilentVadGate()
             showAssistantPopup("🎤 સાંભળું છું...", "બોલો, શું કામ કરું?", "")
             isListeningForCommand = true
-            cancelAndStartListening(150L)
+            startSpeechSilently()
         }
     }
 
-    // --- 1. Small Floating Trigger Pill ---
-    fun showMiniPill() {
-        if (miniPillView != null) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) return
+    private fun startSilentVadGate() {
+        if (!isWakeWordEnabled || isSpeaking || isListeningForCommand || vadRunning) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED) return
 
-        try {
-            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+        vadRunning = true
+        vadThread = Thread {
+            val sampleRate = 16000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(3200)
 
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                type,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.CENTER_VERTICAL or Gravity.END
-                x = 12
-                y = -120
-            }
-
-            val pill = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(24, 16, 24, 16)
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = 50f
-                    setColor(Color.parseColor("#F00F172A"))
-                    setStroke(3, Color.parseColor("#A855F7"))
+            var recorder: AudioRecord? = null
+            try {
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf
+                )
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    vadRunning = false
+                    return@Thread
                 }
-                setOnClickListener { triggerAssistantPopupManually() }
-            }
+                val buffer = ShortArray(minBuf / 2)
+                recorder.startRecording()
+                var loudHits = 0
 
-            val label = TextView(this).apply {
-                text = "✨ Pari 🎤"
-                textSize = 13f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.WHITE)
+                while (vadRunning && isWakeWordEnabled && !isSpeaking && !isListeningForCommand) {
+                    val read = recorder.read(buffer, 0, buffer.size)
+                    if (read > 0) {
+                        var sumSq = 0.0
+                        for (i in 0 until read) {
+                            val s = buffer[i].toDouble()
+                            sumSq += s * s
+                        }
+                        val rms = sqrt(sumSq / read)
+                        if (rms > 1500.0) {
+                            loudHits++
+                            if (loudHits >= 2) {
+                                vadRunning = false
+                                try { recorder.stop(); recorder.release() } catch (_: Exception) {}
+                                recorder = null
+                                handler.post { startSpeechSilently() }
+                                return@Thread
+                            }
+                        } else {
+                            loudHits = 0
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("AIControlService", "VAD error: ${e.message}")
+            } finally {
+                try { recorder?.stop() } catch (_: Exception) {}
+                try { recorder?.release() } catch (_: Exception) {}
+                vadRunning = false
             }
-
-            pill.addView(label)
-            windowManager?.addView(pill, params)
-            miniPillView = pill
-        } catch (e: Exception) {
-            Log.e("AIControlService", "MiniPill error: ${e.message}")
         }
+        vadThread?.start()
     }
 
-    private fun removeMiniPill() {
+    private fun stopSilentVadGate() {
+        vadRunning = false
+        try { vadThread?.interrupt() } catch (_: Exception) {}
+        vadThread = null
+    }
+
+    private fun suppressBeepBriefly() {
         try {
-            miniPillView?.let { windowManager?.removeView(it) }
-            miniPillView = null
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+            am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+            handler.postDelayed({
+                try {
+                    am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
+                    am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
+                } catch (_: Exception) {}
+            }, 450L)
         } catch (_: Exception) {}
     }
 
-    // --- 2. Google-Assistant-Style Bottom Sheet Popup ---
     private fun showAssistantPopup(status: String, userText: String, replyText: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) return
         cancelAutoClose()
@@ -288,15 +319,32 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
             val dm = resources.displayMetrics
             fun dp(v: Int) = (v * dm.density).toInt()
 
-            val card = LinearLayout(this).apply {
+            val outer = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(18), dp(14), dp(18), dp(16))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadii = floatArrayOf(dp(26).toFloat(), dp(26).toFloat(), dp(26).toFloat(), dp(26).toFloat(), 0f, 0f, 0f, 0f)
+                    cornerRadii = floatArrayOf(dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), 0f, 0f, 0f, 0f)
                     setColor(Color.parseColor("#F50B1120"))
-                    setStroke(dp(2), Color.parseColor("#8B5CF6"))
+                    setStroke(dp(2), Color.parseColor("#6366F1"))
                 }
+            }
+
+            val glowLine = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4))
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(
+                        Color.parseColor("#4285F4"),
+                        Color.parseColor("#9B72CB"),
+                        Color.parseColor("#D96570"),
+                        Color.parseColor("#06B6D4")
+                    )
+                )
+            }
+
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(14), dp(18), dp(18))
             }
 
             val topRow = LinearLayout(this).apply {
@@ -306,7 +354,7 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
 
             val title = TextView(this).apply {
                 text = "✨ Pari AI"
-                textSize = 17f
+                textSize = 18f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.WHITE)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -341,9 +389,9 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
 
             tvPopupUserText = TextView(this).apply {
                 text = userText
-                textSize = 15f
+                textSize = 16f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor("#E2E8F0"))
+                setTextColor(Color.parseColor("#F1F5F9"))
                 setPadding(0, dp(10), 0, dp(4))
             }
 
@@ -363,60 +411,21 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                 visibility = View.GONE
             }
 
-            safetyButtonRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                setPadding(0, dp(6), 0, dp(8))
-                visibility = View.GONE
-            }
-
-            btnSafetyYes = TextView(this).apply {
-                text = "✅ હા, કરો"
+            val micPill = TextView(this).apply {
+                text = "🎤  ફરી બોલો"
                 textSize = 14f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
-                setPadding(dp(18), dp(10), dp(18), dp(10))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat()
-                    setColor(Color.parseColor("#16A34A"))
-                }
-            }
-
-            btnSafetyNo = TextView(this).apply {
-                text = "❌ ના, રોકો"
-                textSize = 14f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                setPadding(dp(18), dp(10), dp(18), dp(10))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat()
-                    setColor(Color.parseColor("#DC2626"))
-                }
-            }
-
-            val yesParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
-            val noParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            safetyButtonRow?.addView(btnSafetyYes, yesParams)
-            safetyButtonRow?.addView(btnSafetyNo, noParams)
-
-            val waveBar = TextView(this).apply {
-                text = "🎤  ફરી બોલવા માટે અહીં ટચ કરો"
-                textSize = 13f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(11), dp(12), dp(11))
+                setPadding(dp(14), dp(11), dp(14), dp(11))
                 background = GradientDrawable(
                     GradientDrawable.Orientation.LEFT_RIGHT,
                     intArrayOf(
                         Color.parseColor("#2563EB"),
                         Color.parseColor("#9333EA"),
-                        Color.parseColor("#EC4899"),
-                        Color.parseColor("#06B6D4")
+                        Color.parseColor("#EC4899")
                     )
-                ).apply { cornerRadius = dp(20).toFloat() }
+                ).apply { cornerRadius = dp(22).toFloat() }
                 setOnClickListener { triggerAssistantPopupManually() }
             }
 
@@ -424,11 +433,13 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
             card.addView(tvPopupUserText)
             card.addView(tvPopupReplyText)
             card.addView(tvPopupStepText)
-            card.addView(safetyButtonRow)
-            card.addView(waveBar)
+            card.addView(micPill)
 
-            windowManager?.addView(card, params)
-            assistantPopupView = card
+            outer.addView(glowLine)
+            outer.addView(card)
+
+            windowManager?.addView(outer, params)
+            assistantPopupView = outer
         } catch (e: Exception) {
             Log.e("AIControlService", "Popup error: ${e.message}")
         }
@@ -449,23 +460,6 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun showSafetyInPopup(question: String, onYes: () -> Unit) {
-        handler.post {
-            cancelAutoClose()
-            showAssistantPopup("⚠️ Safety Lock", question, "પરમિશન આપો તો જ આગળ વધીશ:")
-            safetyButtonRow?.visibility = View.VISIBLE
-            btnSafetyYes?.setOnClickListener {
-                safetyButtonRow?.visibility = View.GONE
-                onYes()
-            }
-            btnSafetyNo?.setOnClickListener {
-                safetyButtonRow?.visibility = View.GONE
-                updateAssistantPopup("🛑 Blocked", "Action રોકી દેવામાં આવી છે.", "", "")
-                scheduleAutoClose(2000L)
-            }
-        }
-    }
-
     private fun hideAssistantPopup() {
         handler.post {
             cancelAutoClose()
@@ -473,7 +467,6 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                 assistantPopupView?.let { windowManager?.removeView(it) }
             } catch (_: Exception) {}
             assistantPopupView = null
-            safetyButtonRow = null
         }
     }
 
@@ -488,65 +481,6 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         autoClosePopupRunnable = null
     }
 
-    // --- 3. Reliable Single-Instance Speech Recognizer ---
-    private fun ensureRecognizer() {
-        if (speechRecognizer != null) return
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
-        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                isRecognizerBusy = true
-                if (isListeningForCommand) {
-                    updateAssistantPopup("🎤 સાંભળું છું... બોલો!", null, null, null)
-                }
-            }
-
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {
-                isRecognizerBusy = false
-            }
-
-            override fun onError(error: Int) {
-                isRecognizerBusy = false
-                if (ignoreNextError) {
-                    ignoreNextError = false
-                    return
-                }
-                if (isListeningForCommand) {
-                    isListeningForCommand = false
-                    updateAssistantPopup("● Ready", "કંઈ સંભળાયું નહીં, નીચે ટચ કરીને ફરી બોલો.", null, null)
-                    scheduleAutoClose(3000L)
-                }
-                if (isWakeWordEnabled && !isSpeaking) {
-                    val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 500L
-                    scheduleNextListen(delay)
-                }
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!partial.isNullOrEmpty() && isListeningForCommand) {
-                    updateAssistantPopup("🎤 સાંભળું છું...", "🗣️ $partial", null, null)
-                }
-            }
-
-            override fun onResults(results: Bundle?) {
-                isRecognizerBusy = false
-                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()?.trim() ?: ""
-
-                if (spoken.isNotEmpty()) {
-                    handleSpokenText(spoken)
-                } else if (isWakeWordEnabled && !isSpeaking) {
-                    scheduleNextListen(400L)
-                }
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-    }
-
     private fun cleanupRecognizer() {
         handler.post {
             isRecognizerBusy = false
@@ -558,34 +492,73 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun cancelAndStartListening(delayMs: Long) {
+    private fun startSpeechSilently() {
         handler.post {
             if (isSpeaking) return@post
-            ensureRecognizer()
-            if (isRecognizerBusy) {
-                ignoreNextError = true
-                try { speechRecognizer?.cancel() } catch (_: Exception) {}
-                isRecognizerBusy = false
-            }
-            scheduleNextListen(delayMs)
-        }
-    }
-
-    private fun scheduleNextListen(delayMs: Long) {
-        handler.postDelayed({
-            if (isSpeaking || isRecognizerBusy) return@postDelayed
-            if (!isListeningForCommand && !isWakeWordEnabled) return@postDelayed
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) return@postDelayed
+                != PackageManager.PERMISSION_GRANTED) return@post
 
             try {
-                ensureRecognizer()
+                cleanupRecognizer()
+                suppressBeepBriefly()
+
+                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
+                speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        isRecognizerBusy = true
+                        if (isListeningForCommand) {
+                            updateAssistantPopup("🎤 સાંભળું છું... બોલો!", null, null, null)
+                        }
+                    }
+
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {
+                        isRecognizerBusy = false
+                    }
+
+                    override fun onError(error: Int) {
+                        isRecognizerBusy = false
+                        cleanupRecognizer()
+                        if (isListeningForCommand) {
+                            isListeningForCommand = false
+                            updateAssistantPopup("● Ready", "કંઈ સંભળાયું નહીં, ફરી ટચ કરીને બોલો.", null, null)
+                            scheduleAutoClose(2800L)
+                        }
+                        if (isWakeWordEnabled && !isSpeaking) {
+                            handler.postDelayed({ startSilentVadGate() }, 600L)
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        if (!partial.isNullOrEmpty() && isListeningForCommand) {
+                            updateAssistantPopup("🎤 સાંભળું છું...", "🗣️ $partial", null, null)
+                        }
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        isRecognizerBusy = false
+                        cleanupRecognizer()
+                        val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim() ?: ""
+
+                        if (spoken.isNotEmpty()) {
+                            handleSpokenText(spoken)
+                        } else if (isWakeWordEnabled && !isSpeaking) {
+                            handler.postDelayed({ startSilentVadGate() }, 500L)
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "gu-IN")
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "gu-IN")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    // Wait 2 full seconds after user stops speaking so full command is captured
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
                 }
@@ -593,9 +566,11 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                 speechRecognizer?.startListening(intent)
             } catch (e: Exception) {
                 isRecognizerBusy = false
-                Log.e("AIControlService", "Start listening error: ${e.message}")
+                if (isWakeWordEnabled && !isSpeaking) {
+                    handler.postDelayed({ startSilentVadGate() }, 1000L)
+                }
             }
-        }, delayMs)
+        }
     }
 
     private fun handleSpokenText(spoken: String) {
@@ -607,7 +582,6 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
             return
         }
 
-        // Broad wake-word matching for Gujarati & English speech engines
         val wakeRegex = Regex("(?i)(pari|bari|hari|પરી|ભરી|ફરી|બરી|હરી)")
         if (wakeRegex.containsMatchIn(lower)) {
             val commandAfterWake = spoken
@@ -617,15 +591,18 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
             if (commandAfterWake.length > 2) {
                 executeFullVoiceCommand(commandAfterWake)
             } else {
-                val greet = "હા બોલો ને, હું સાંભળું છું!"
+                val greet = if (VoiceConfig.getPersona(this) == "BOY")
+                    "હા ભાઈ બોલ, સાંભળું છું!"
+                else
+                    "હા બોલો ને, હું સાંભળું છું!"
                 showAssistantPopup("🎤 સાંભળું છું...", "✨ Hi Pari", greet)
                 speakOut(greet) {
                     isListeningForCommand = true
-                    cancelAndStartListening(150L)
+                    startSpeechSilently()
                 }
             }
         } else if (isWakeWordEnabled && !isSpeaking) {
-            scheduleNextListen(350L)
+            handler.postDelayed({ startSilentVadGate() }, 500L)
         }
     }
 
@@ -649,7 +626,7 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
 
                     speakOut(reply) {
                         if (steps.length() == 0) scheduleAutoClose(3000L)
-                        if (isWakeWordEnabled) scheduleNextListen(300L)
+                        if (isWakeWordEnabled) handler.postDelayed({ startSilentVadGate() }, 500L)
                     }
                 }
             },
@@ -657,19 +634,15 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                 handler.post {
                     updateAssistantPopup("⚠️ Error", "🗣️ $command", err, "")
                     scheduleAutoClose(4000L)
-                    if (isWakeWordEnabled) scheduleNextListen(400L)
+                    if (isWakeWordEnabled) handler.postDelayed({ startSilentVadGate() }, 600L)
                 }
             }
         )
     }
 
-    // --- 4. Multi-Step Executor ---
     fun executeStepSequence(steps: JSONArray, onAllDone: (() -> Unit)? = null) {
         val total = steps.length()
-        if (total == 0) {
-            onAllDone?.invoke()
-            return
-        }
+        if (total == 0) { onAllDone?.invoke(); return }
 
         fun runStep(index: Int) {
             if (index >= total) {
@@ -678,9 +651,16 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                 return
             }
 
+            val currentPkg = rootInActiveWindow?.packageName?.toString() ?: ""
             val step = steps.optJSONObject(index) ?: run { runStep(index + 1); return }
             val action = step.optString("action", "NONE").uppercase()
             val target = step.optString("target", "")
+
+            if (SafetyGuard.isUpiBlocked(currentPkg, target)) {
+                updateAssistantPopup("🔒 UPI Lock", "UPI / Banking એપ સેફ્ટી માટે લોક છે.", "", "")
+                onAllDone?.invoke()
+                return
+            }
 
             updateAssistantPopup("⚡ કામ ચાલુ છે...", null, null, "Step ${index + 1}/$total: $action ($target)")
 
@@ -691,11 +671,15 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                     handler.postDelayed({ runStep(index + 1) }, 2400L)
                 }
                 "WAIT" -> {
-                    val ms = target.toLongOrNull() ?: 1500L
-                    handler.postDelayed({ runStep(index + 1) }, ms)
+                    handler.postDelayed({ runStep(index + 1) }, target.toLongOrNull() ?: 1500L)
                 }
                 "CLICK" -> {
-                    clickTargetWithRetry(target, retriesLeft = 4) {
+                    clickTargetWithRetry(target, longClick = false, retriesLeft = 4) {
+                        handler.postDelayed({ runStep(index + 1) }, 1000L)
+                    }
+                }
+                "LONG_CLICK" -> {
+                    clickTargetWithRetry(target, longClick = true, retriesLeft = 3) {
                         handler.postDelayed({ runStep(index + 1) }, 1000L)
                     }
                 }
@@ -723,29 +707,38 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                     stopAutoScroll()
                     runStep(index + 1)
                 }
-                "BACK", "HOME", "RECENTS", "NOTIFICATIONS" -> {
+                "BACK", "HOME", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS", "SCREENSHOT", "LOCK_SCREEN" -> {
                     performGlobal(action)
                     handler.postDelayed({ runStep(index + 1) }, 800L)
                 }
+                "VOLUME_UP", "VOLUME_DOWN", "MUTE" -> {
+                    controlVolume(action)
+                    handler.postDelayed({ runStep(index + 1) }, 500L)
+                }
+                "MEDIA_PLAY_PAUSE", "MEDIA_NEXT" -> {
+                    controlMedia(action)
+                    handler.postDelayed({ runStep(index + 1) }, 500L)
+                }
+                "OPEN_SETTINGS" -> {
+                    openSystemSettings(target)
+                    handler.postDelayed({ runStep(index + 1) }, 1500L)
+                }
                 "SEARCH_YOUTUBE" -> {
-                    val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(target)}")).apply {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(target)}")).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(i)
+                    })
                     handler.postDelayed({ runStep(index + 1) }, 2200L)
                 }
                 "SEARCH_GOOGLE" -> {
-                    val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(target)}")).apply {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(target)}")).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(i)
+                    })
                     handler.postDelayed({ runStep(index + 1) }, 2200L)
                 }
                 "CALL" -> {
-                    val i = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$target")).apply {
+                    startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$target")).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(i)
+                    })
                     handler.postDelayed({ runStep(index + 1) }, 1200L)
                 }
                 else -> runStep(index + 1)
@@ -754,36 +747,53 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         runStep(0)
     }
 
-    private fun clickTargetWithRetry(targetText: String, retriesLeft: Int, onStepContinue: () -> Unit) {
+    private fun controlVolume(mode: String) {
+        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        when (mode) {
+            "VOLUME_UP" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            "VOLUME_DOWN" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+            "MUTE" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+        }
+    }
+
+    private fun controlMedia(mode: String) {
+        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        val keyCode = if (mode == "MEDIA_NEXT") KeyEvent.KEYCODE_MEDIA_NEXT else KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
+    private fun openSystemSettings(section: String) {
+        val action = when (section.lowercase()) {
+            "wifi" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "display" -> Settings.ACTION_DISPLAY_SETTINGS
+            else -> Settings.ACTION_SETTINGS
+        }
+        startActivity(Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+    }
+
+    private fun clickTargetWithRetry(targetText: String, longClick: Boolean, retriesLeft: Int, onStepContinue: () -> Unit) {
         val root = rootInActiveWindow
         val pkg = root?.packageName?.toString() ?: ""
-        val aliases = expandAliases(targetText)
-        val matched = findMatchingNode(root, aliases)
-
+        if (SafetyGuard.isUpiBlocked(pkg, targetText)) {
+            onStepContinue()
+            return
+        }
+        val matched = findMatchingNode(root, expandAliases(targetText))
         if (matched != null) {
-            val doClick = {
-                var clickable: AccessibilityNodeInfo? = matched
-                while (clickable != null && !clickable.isClickable) {
-                    clickable = clickable.parent
-                }
-                val ok = clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-                if (!ok) {
-                    val rect = Rect()
-                    matched.getBoundsInScreen(rect)
-                    if (!rect.isEmpty) tapAt(rect.exactCenterX(), rect.exactCenterY())
-                }
-                onStepContinue()
+            var clickable: AccessibilityNodeInfo? = matched
+            while (clickable != null && !clickable.isClickable) clickable = clickable.parent
+            val act = if (longClick) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
+            val ok = clickable?.performAction(act) == true
+            if (!ok) {
+                val rect = Rect()
+                matched.getBoundsInScreen(rect)
+                if (!rect.isEmpty) tapAt(rect.exactCenterX(), rect.exactCenterY(), if (longClick) 600L else 60L)
             }
-
-            if (SafetyGuard.needsConfirmation(pkg, targetText)) {
-                showSafetyInPopup("Pari '$targetText' par click karva mange che.") { doClick() }
-            } else {
-                doClick()
-            }
+            onStepContinue()
         } else if (retriesLeft > 0) {
-            handler.postDelayed({
-                clickTargetWithRetry(targetText, retriesLeft - 1, onStepContinue)
-            }, 750L)
+            handler.postDelayed({ clickTargetWithRetry(targetText, longClick, retriesLeft - 1, onStepContinue) }, 750L)
         } else {
             onStepContinue()
         }
@@ -811,9 +821,7 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         val d = node.contentDescription?.toString()?.trim()
         if (!t.isNullOrEmpty() && t.length <= 30) out.add(t)
         if (!d.isNullOrEmpty() && d.length <= 30) out.add(d)
-        for (i in 0 until node.childCount) {
-            collectScreenLabels(node.getChild(i), out)
-        }
+        for (i in 0 until node.childCount) collectScreenLabels(node.getChild(i), out)
     }
 
     private fun expandAliases(raw: String): List<String> {
@@ -833,12 +841,9 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         if (node == null) return null
         val t = node.text?.toString()?.lowercase()?.trim() ?: ""
         val d = node.contentDescription?.toString()?.lowercase()?.trim() ?: ""
-
         for (q in queries) {
             if ((t.isNotEmpty() && (t == q || t.contains(q))) ||
-                (d.isNotEmpty() && (d == q || d.contains(q)))) {
-                return node
-            }
+                (d.isNotEmpty() && (d == q || d.contains(q)))) return node
         }
         for (i in 0 until node.childCount) {
             val found = findMatchingNode(node.getChild(i), queries)
@@ -847,10 +852,10 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         return null
     }
 
-    private fun tapAt(x: Float, y: Float) {
+    private fun tapAt(x: Float, y: Float, durationMs: Long = 60L) {
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
         dispatchGesture(gesture, null, null)
     }
@@ -859,9 +864,7 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         val root = rootInActiveWindow ?: return false
         val targetNode = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditableNode(root) ?: return false
         targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
         return targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
@@ -888,11 +891,7 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         val x = dm.widthPixels * 0.5f
         val startY = if (direction == "DOWN") dm.heightPixels * 0.80f else dm.heightPixels * 0.22f
         val endY = if (direction == "DOWN") dm.heightPixels * 0.22f else dm.heightPixels * 0.80f
-
-        val path = Path().apply {
-            moveTo(x, startY)
-            lineTo(x, endY)
-        }
+        val path = Path().apply { moveTo(x, startY); lineTo(x, endY) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 200))
             .build()
@@ -921,22 +920,24 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
             "HOME" -> performGlobalAction(GLOBAL_ACTION_HOME)
             "RECENTS" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
             "NOTIFICATIONS" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+            "QUICK_SETTINGS" -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            "SCREENSHOT" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) else false
+            "LOCK_SCREEN" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) else false
             else -> false
         }
     }
 
     fun openApp(appName: String): Boolean {
+        if (SafetyGuard.isUpiBlocked("", appName)) return false
         val pm = packageManager
-        val intent = Intent(Intent.ACTION_MAIN, null).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
+        val intent = Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
         val apps = pm.queryIntentActivities(intent, 0)
         val query = appName.lowercase().trim()
-
         for (app in apps) {
             val label = app.loadLabel(pm).toString().lowercase()
-            if (label.contains(query) || query.contains(label)) {
-                val launchIntent = pm.getLaunchIntentForPackage(app.activityInfo.packageName)
+            val pkg = app.activityInfo.packageName
+            if ((label.contains(query) || query.contains(label)) && !SafetyGuard.isUpiBlocked(pkg, label)) {
+                val launchIntent = pm.getLaunchIntentForPackage(pkg)
                 if (launchIntent != null) {
                     launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     startActivity(launchIntent)
@@ -949,21 +950,16 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
 
     fun speakOut(text: String, onDone: () -> Unit) {
         isSpeaking = true
-        if (isRecognizerBusy) {
-            ignoreNextError = true
-            try { speechRecognizer?.cancel() } catch (_: Exception) {}
-            isRecognizerBusy = false
-        }
+        stopSilentVadGate()
+        cleanupRecognizer()
 
         val prefs = getSharedPreferences("MyAIPrefs", Context.MODE_PRIVATE)
         val elevenKey = prefs.getString("eleven_key", "") ?: ""
+        val selectedVoiceId = VoiceConfig.getSelectedVoiceId(this)
 
         if (elevenKey.isEmpty()) {
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pari_tts")
-            handler.postDelayed({
-                isSpeaking = false
-                onDone()
-            }, 2200L)
+            handler.postDelayed({ isSpeaking = false; onDone() }, 2200L)
             return
         }
 
@@ -971,16 +967,16 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
             put("text", text)
             put("model_id", "eleven_flash_v2_5")
             put("voice_settings", JSONObject().apply {
-                put("stability", 0.32)
-                put("similarity_boost", 0.80)
-                put("style", 0.70)
+                put("stability", 0.30)
+                put("similarity_boost", 0.82)
+                put("style", 0.72)
                 put("use_speaker_boost", true)
             })
         }
 
         val body = json.toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder()
-            .url("https://api.elevenlabs.io/v1/text-to-speech/$VOICE_ID")
+            .url("https://api.elevenlabs.io/v1/text-to-speech/$selectedVoiceId")
             .addHeader("xi-api-key", elevenKey)
             .addHeader("Accept", "audio/mpeg")
             .post(body)
@@ -1013,19 +1009,13 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                             mediaPlayer?.release()
                             mediaPlayer = MediaPlayer().apply {
                                 setDataSource(tempFile.absolutePath)
-                                setOnCompletionListener {
-                                    isSpeaking = false
-                                    onDone()
-                                }
+                                setOnCompletionListener { isSpeaking = false; onDone() }
                                 prepare()
                                 start()
                             }
                         }
                     } catch (e: Exception) {
-                        handler.post {
-                            isSpeaking = false
-                            onDone()
-                        }
+                        handler.post { isSpeaking = false; onDone() }
                     }
                 }
             }

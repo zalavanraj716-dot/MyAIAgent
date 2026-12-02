@@ -29,7 +29,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var scrollView: ScrollView
     private lateinit var inputBox: EditText
     private lateinit var btnPerm: TextView
-    private lateinit var btnOverlay: TextView
+    private lateinit var btnVoice: TextView
     private lateinit var btnApiKey: TextView
     private lateinit var btnWakeWord: TextView
     private lateinit var btnMic: TextView
@@ -87,8 +87,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val appSub = TextView(this).apply {
-            text = "Always-Ready Gujarati AI Agent"
-            textSize = 12f
+            text = "Gemini-Style Popup • Full Access (UPI Safe)"
+            textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
         }
 
@@ -102,11 +102,19 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#38BDF8"))
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = makePill("#1E293B", "#38BDF8", 20f)
+            setOnClickListener {
+                // Quick shortcut to set Pari as Default Digital Assistant (Mic 100% OFF until triggered!)
+                try {
+                    startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+                    Toast.makeText(this@MainActivity, "Digital Assistant ma 'Pari AI' select karo!", Toast.LENGTH_LONG).show()
+                } catch (_: Exception) {}
+            }
         }
 
         header.addView(titleBox)
         header.addView(statusPill)
 
+        // Control Bar: Access | Voices | Brains | Hi Pari
         val controlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -114,19 +122,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnPerm = makeStatusButton("🔴 Access") {
-            Toast.makeText(this, "Installed Apps -> Pari AI -> ON karo", Toast.LENGTH_LONG).show()
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-
-        btnOverlay = makeStatusButton("🔴 Float") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "Pari AI ne Display Over Other Apps allow karo", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Pehla Display Over Other Apps allow karo", Toast.LENGTH_LONG).show()
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             } else {
-                AIControlService.instance?.showMiniPill()
-                Toast.makeText(this, "Floating Button Active!", Toast.LENGTH_SHORT).show()
-                refreshAllStatuses()
+                Toast.makeText(this, "Installed Apps -> Pari AI -> ON karo", Toast.LENGTH_LONG).show()
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
+        }
+
+        btnVoice = makeStatusButton("🎙️ Voice") {
+            showVoiceAndStyleDialog()
         }
 
         btnApiKey = makeStatusButton("🔴 Brains") {
@@ -139,16 +145,21 @@ class MainActivity : AppCompatActivity() {
                 requestAllPermissions()
                 return@makeStatusButton
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Popup mate Display Over Other Apps ON karo!", Toast.LENGTH_LONG).show()
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                return@makeStatusButton
+            }
             val service = AIControlService.instance
             if (service == null) {
-                Toast.makeText(this, "Pehla 'Access' ON karo jethi app bandh hoy to pan Hi Pari chale!", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Pehla 'Access' ON karo!", Toast.LENGTH_LONG).show()
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             } else {
                 val nextState = !AIControlService.isWakeWordEnabled
                 service.setWakeWordActive(nextState)
                 Toast.makeText(
                     this,
-                    if (nextState) "🟢 Hi Pari ON! Have app bandh hase to pan sambhalse" else "⚪ Hi Pari OFF",
+                    if (nextState) "🟢 Hi Pari ON (Silent Standby — no beep loop!)" else "⚪ Hi Pari OFF (Mic 100% OFF)",
                     Toast.LENGTH_SHORT
                 ).show()
                 refreshAllStatuses()
@@ -156,8 +167,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         controlBar.addView(btnPerm, makeWeightParams(1f, dp(4)))
-        controlBar.addView(btnOverlay, makeWeightParams(1f, dp(4)))
-        controlBar.addView(btnApiKey, makeWeightParams(1f, dp(4)))
+        controlBar.addView(btnVoice, makeWeightParams(1f, dp(4)))
+        controlBar.addView(btnApiKey, makeWeightParams(0.9f, dp(4)))
         controlBar.addView(btnWakeWord, makeWeightParams(1.1f, 0))
 
         scrollView = ScrollView(this).apply {
@@ -181,7 +192,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         inputBox = EditText(this).apply {
-            hint = "Pari ne aakho command kaho..."
+            hint = "Pari ne koi pan command kaho..."
             setHintTextColor(Color.parseColor("#64748B"))
             setTextColor(Color.WHITE)
             textSize = 14f
@@ -235,8 +246,86 @@ class MainActivity : AppCompatActivity() {
         root.addView(bottomBar)
         setContentView(root)
 
-        addBubble("નમસ્તે! ઉપર 'Access', 'Float' અને 'Hi Pari' ON કરી દો. પછી એપ બંધ હશે તો પણ 'Hi Pari' બોલતા જ Google જેવું પોપઅપ ખુલશે!", isUser = false)
+        addBubble("નમસ્તે! Floating live બટન બંધ કરી દીધું છે.\n• '🎙️ Voice' પર ક્લિક કરીને તમારા 4 અવાજ અને Girl/Boy હાવભાવ પસંદ કરો.\n• ઉપર '● Ready' પર ક્લિક કરીને Pari ને Default Assistant સેટ કરશો તો Mic 100% OFF રહેશે અને Gemini ની જેમ નીચેથી પોપઅપ ખુલશે!", isUser = false)
         refreshAllStatuses()
+    }
+
+    private fun showVoiceAndStyleDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(8))
+        }
+
+        val voiceTitle = TextView(this).apply {
+            text = "1. ElevenLabs Voice પસંદ કરો:"
+            setTypeface(null, Typeface.BOLD)
+            textSize = 14f
+        }
+        val voiceGroup = RadioGroup(this)
+        val currentVoice = VoiceConfig.getSelectedVoiceId(this)
+        VoiceConfig.VOICES.forEachIndexed { idx, opt ->
+            val rb = RadioButton(this).apply {
+                id = 1000 + idx
+                text = "${opt.label}\n(${opt.id})"
+                isChecked = opt.id == currentVoice
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+            }
+            voiceGroup.addView(rb)
+        }
+
+        val styleTitle = TextView(this).apply {
+            text = "\n2. અસલી હાવભાવ (Girl / Boy Mode):"
+            setTypeface(null, Typeface.BOLD)
+            textSize = 14f
+        }
+        val styleGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val currentPersona = VoiceConfig.getPersona(this)
+        val rbGirl = RadioButton(this).apply {
+            id = 2001
+            text = "👩 Girl Hav-Bhav  "
+            isChecked = currentPersona != "BOY"
+        }
+        val rbBoy = RadioButton(this).apply {
+            id = 2002
+            text = "👨 Boy Hav-Bhav"
+            isChecked = currentPersona == "BOY"
+        }
+        styleGroup.addView(rbGirl)
+        styleGroup.addView(rbBoy)
+
+        layout.addView(voiceTitle)
+        layout.addView(voiceGroup)
+        layout.addView(styleTitle)
+        layout.addView(styleGroup)
+
+        val saveSelection = {
+            val vIdx = voiceGroup.checkedRadioButtonId - 1000
+            if (vIdx in VoiceConfig.VOICES.indices) {
+                VoiceConfig.setSelectedVoiceId(this, VoiceConfig.VOICES[vIdx].id)
+            }
+            val persona = if (styleGroup.checkedRadioButtonId == 2002) "BOY" else "GIRL"
+            VoiceConfig.setPersona(this, persona)
+            refreshAllStatuses()
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("🎙️ Voice & Hav-Bhav Settings")
+            .setView(layout)
+            .setPositiveButton("Save") { _, _ ->
+                saveSelection()
+                Toast.makeText(this, "Voice & Hav-Bhav Saved!", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("🔊 Test Voice") { _, _ ->
+                saveSelection()
+                val sample = if (VoiceConfig.getPersona(this) == "BOY")
+                    "અરે હા ભાઈ, બોલ શું કામ કરવાનું છે? હમણાં જ કરી નાખું!"
+                else
+                    "અરે વાહ! હું પરી છું, બોલો ને આજે શું કામ કરવાનું છે?"
+                AIControlService.instance?.speakOut(sample) {}
+                    ?: Toast.makeText(this, "Test mate pehla 'Access' ON karo!", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun handleMicButtonClick() {
@@ -251,7 +340,6 @@ class MainActivity : AppCompatActivity() {
         if (service != null && canDraw) {
             service.triggerAssistantPopupManually()
         } else {
-            // Built-in fallback mic so button ALWAYS works inside app!
             startLocalMicFallback()
         }
     }
@@ -268,23 +356,16 @@ class MainActivity : AppCompatActivity() {
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {
-                    btnMic.text = "🎤"
-                }
+                override fun onEndOfSpeech() { btnMic.text = "🎤" }
                 override fun onError(error: Int) {
                     btnMic.text = "🎤"
                     setStatus("Ready", "#38BDF8")
-                    Toast.makeText(this@MainActivity, "Fari mic dabavine bolo", Toast.LENGTH_SHORT).show()
                 }
                 override fun onResults(results: Bundle?) {
                     btnMic.text = "🎤"
                     val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim() ?: ""
-                    if (spoken.isNotEmpty()) {
-                        sendTextCommand(spoken)
-                    } else {
-                        setStatus("Ready", "#38BDF8")
-                    }
+                    if (spoken.isNotEmpty()) sendTextCommand(spoken) else setStatus("Ready", "#38BDF8")
                 }
                 override fun onPartialResults(partialResults: Bundle?) {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -336,20 +417,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        AIControlService.instance?.showMiniPill()
         refreshAllStatuses()
     }
 
     private fun refreshAllStatuses() {
         val isAccessOn = AIControlService.instance != null
-        btnPerm.text = if (isAccessOn) "🟢 Access" else "🔴 Access"
-        btnPerm.setTextColor(Color.parseColor(if (isAccessOn) "#4ADE80" else "#F87171"))
-        btnPerm.background = makePill(if (isAccessOn) "#052E16" else "#450A0A", if (isAccessOn) "#22C55E" else "#EF4444", 16f)
+        val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+        val permOk = isAccessOn && canOverlay
+        btnPerm.text = if (permOk) "🟢 Access" else "🔴 Access"
+        btnPerm.setTextColor(Color.parseColor(if (permOk) "#4ADE80" else "#F87171"))
+        btnPerm.background = makePill(if (permOk) "#052E16" else "#450A0A", if (permOk) "#22C55E" else "#EF4444", 16f)
 
-        val isOverlayOn = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
-        btnOverlay.text = if (isOverlayOn) "🟢 Float" else "🔴 Float"
-        btnOverlay.setTextColor(Color.parseColor(if (isOverlayOn) "#4ADE80" else "#F87171"))
-        btnOverlay.background = makePill(if (isOverlayOn) "#052E16" else "#450A0A", if (isOverlayOn) "#22C55E" else "#EF4444", 16f)
+        val persona = VoiceConfig.getPersona(this)
+        btnVoice.text = if (persona == "BOY") "👨 Voice" else "👩 Voice"
+        btnVoice.setTextColor(Color.parseColor("#C084FC"))
+        btnVoice.background = makePill("#2E1065", "#A855F7", 16f)
 
         val prefs = getSharedPreferences("MyAIPrefs", Context.MODE_PRIVATE)
         var count = 0
@@ -428,7 +510,7 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.getString("openrouter_key", ""))
         }
         val elevenInput = EditText(this).apply {
-            hint = "sk_... (Pari Real Girl Voice)"
+            hint = "sk_... (Required for 4 Custom Voices)"
             setText(prefs.getString("eleven_key", ""))
         }
 
@@ -438,7 +520,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(groqInput)
         layout.addView(TextView(this).apply { text = "\n3. OpenRouter API Key:" })
         layout.addView(openRouterInput)
-        layout.addView(TextView(this).apply { text = "\n4. ElevenLabs API Key:" })
+        layout.addView(TextView(this).apply { text = "\n4. ElevenLabs API Key (4 Voices):" })
         layout.addView(elevenInput)
         scroll.addView(layout)
 
