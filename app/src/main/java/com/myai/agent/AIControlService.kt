@@ -228,34 +228,32 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                     AudioFormat.ENCODING_PCM_16BIT,
                     minBuf
                 )
-                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    vadRunning = false
-                    return@Thread
-                }
-                val buffer = ShortArray(minBuf / 2)
-                recorder.startRecording()
-                var loudHits = 0
+                if (recorder.state == AudioRecord.STATE_INITIALIZED) {
+                    val buffer = ShortArray(minBuf / 2)
+                    recorder.startRecording()
+                    var loudHits = 0
 
-                while (vadRunning && isWakeWordEnabled && !isSpeaking && !isListeningForCommand) {
-                    val read = recorder.read(buffer, 0, buffer.size)
-                    if (read > 0) {
-                        var sumSq = 0.0
-                        for (i in 0 until read) {
-                            val s = buffer[i].toDouble()
-                            sumSq += s * s
-                        }
-                        val rms = sqrt(sumSq / read)
-                        if (rms > 1500.0) {
-                            loudHits++
-                            if (loudHits >= 2) {
-                                vadRunning = false
-                                try { recorder.stop(); recorder.release() } catch (_: Exception) {}
-                                recorder = null
-                                handler.post { startSpeechSilently() }
-                                return@Thread
+                    while (vadRunning && isWakeWordEnabled && !isSpeaking && !isListeningForCommand) {
+                        val read = recorder.read(buffer, 0, buffer.size)
+                        if (read > 0) {
+                            var sumSq = 0.0
+                            for (i in 0 until read) {
+                                val s = buffer[i].toDouble()
+                                sumSq += s * s
                             }
-                        } else {
-                            loudHits = 0
+                            val rms = sqrt(sumSq / read)
+                            if (rms > 1500.0) {
+                                loudHits++
+                                if (loudHits >= 2) {
+                                    vadRunning = false
+                                    try { recorder.stop(); recorder.release() } catch (_: Exception) {}
+                                    recorder = null
+                                    handler.post { startSpeechSilently() }
+                                    break
+                                }
+                            } else {
+                                loudHits = 0
+                            }
                         }
                     }
                 }
