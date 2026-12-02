@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -60,7 +61,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setPadding(30, 40, 30, 30)
         }
 
-        // Top Bar
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -88,12 +88,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         topBar.addView(btnWakeWord)
 
         statusText = TextView(this).apply {
-            text = "Status: Ready (Mic ya 'Hi Pari' on karo)"
+            text = "Status: Ready (Gujarati Voice + Full Control)"
             textSize = 13f
             setPadding(10, 10, 10, 10)
         }
 
-        // Chat Display
         scrollView = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
@@ -101,20 +100,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         chatHistory = TextView(this).apply {
-            text = "✨ Pari AI Ready!\n• 'API Keys' ma Groq ane ElevenLabs key save karo.\n• 'Hi Pari: ON' karine bolo: 'Hi Pari'!\n\n"
+            text = "✨ Pari AI Ready!\n• 'Access' par click karine Pari AI service ON karo.\n• 'Hi Pari: ON' karine Gujarati ma command aapo!\nExample: 'Hi Pari, YouTube khol', 'WhatsApp khol', 'Niche scroll kar'.\n\n"
             textSize = 15f
             setPadding(10, 20, 10, 20)
         }
         scrollView.addView(chatHistory)
 
-        // Bottom Input Bar
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
         inputBox = EditText(this).apply {
-            hint = "Pari ne kai kaho..."
+            hint = "Pari ne Gujarati ma kaho..."
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
@@ -160,7 +158,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale("en", "IN")
+            tts?.language = Locale("gu", "IN")
         }
     }
 
@@ -216,7 +214,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         runOnUiThread {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "gu-IN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "gu-IN")
             }
             try {
                 speechRecognizer?.startListening(intent)
@@ -236,15 +235,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        // Check for Wake Word: "Hi Pari" / "Hey Pari" / "Pari"
         if (lower.contains("pari") || lower.contains("પરી")) {
-            val commandAfterWake = lower.substringAfter("pari", "").trim()
+            val commandAfterWake = spoken
+                .replace(Regex("(?i)(hi|hey|hello)?\\s*(pari|પરી)"), "")
+                .trim()
             if (commandAfterWake.length > 2) {
                 appendChat("You (Voice): $spoken\n")
                 askGroqAI(commandAfterWake)
             } else {
-                appendChat("Pari: Ha bolo, hu sambhalu chu!\n")
-                speakWithPariVoice("Ha bolo, hu sambhalu chu!") {
+                val greet = "હા બોલો ને, હું સાંભળું છું!"
+                appendChat("Pari: $greet\n")
+                speakWithPariVoice(greet) {
                     isListeningForCommand = true
                     startListening()
                 }
@@ -301,11 +302,33 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         statusText.text = "✨ Pari vichare che..."
 
+        val systemPrompt = """
+            Your name is Pari. You are a real, warm, sweet, expressive Gujarati girl acting as the user's personal Android AI assistant.
+            ALWAYS reply in natural, conversational Gujarati script (ગુજરાતી) with genuine girl emotions and hav-bhav (like 'હા ચોક્કસ!', 'અરે વાહ!', 'થઈ ગયું!'). Never use emojis or markdown.
+            You MUST return ONLY a valid JSON object with these 3 keys:
+            {"reply": "short spoken Gujarati reply", "action": "ACTION_NAME", "target": "value"}
+
+            Available ACTION_NAME values:
+            - NONE (normal chat)
+            - OPEN_APP (target: app name like WhatsApp, YouTube, Instagram, Chrome, Settings, Camera)
+            - CLICK (target: exact button text on screen to click)
+            - TYPE (target: text to type in active box)
+            - SCROLL_DOWN (target: "")
+            - SCROLL_UP (target: "")
+            - BACK (target: "")
+            - HOME (target: "")
+            - RECENTS (target: "")
+            - NOTIFICATIONS (target: "")
+            - SEARCH_YOUTUBE (target: search query)
+            - SEARCH_GOOGLE (target: search query)
+            - CALL (target: phone number)
+        """.trimIndent()
+
         val json = JSONObject().apply {
             put("model", "openai/gpt-oss-120b")
+            put("response_format", JSONObject().put("type", "json_object"))
             put("messages", JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content",
-                    "Your name is Pari. Talk like a real, warm, expressive Indian girl—friendly, caring, playful, and natural with genuine emotions and hav-bhav. Match the user's language (Gujarati, Hinglish, or English). Keep replies short (1-3 sentences), use natural pauses (... or !), and NEVER use emojis, bullet points, or markdown symbols because your reply is spoken aloud."))
+                put(JSONObject().put("role", "system").put("content", systemPrompt))
                 put(JSONObject().put("role", "user").put("content", userMessage))
             })
         }
@@ -329,12 +352,25 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val resText = response.body?.string() ?: ""
                 runOnUiThread {
                     try {
-                        val reply = JSONObject(resText)
+                        val content = JSONObject(resText)
                             .getJSONArray("choices")
                             .getJSONObject(0)
                             .getJSONObject("message")
                             .getString("content")
-                        appendChat("Pari: $reply\n\n")
+
+                        val aiJson = JSONObject(content)
+                        val reply = aiJson.optString("reply", "હા, હું કરું છું!")
+                        val action = aiJson.optString("action", "NONE")
+                        val target = aiJson.optString("target", "")
+
+                        appendChat("Pari: $reply\n")
+                        if (action != "NONE") {
+                            appendChat("⚡ Action: $action ($target)\n\n")
+                            executePhoneAction(action, target)
+                        } else {
+                            appendChat("\n")
+                        }
+
                         speakWithPariVoice(reply) {
                             if (isWakeWordActive) startListening()
                         }
@@ -347,12 +383,77 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         })
     }
 
+    private fun executePhoneAction(action: String, target: String) {
+        val service = AIControlService.instance
+        when (action.uppercase()) {
+            "OPEN_APP" -> openAppByName(target)
+            "CLICK" -> {
+                if (service == null) {
+                    Toast.makeText(this, "Pehla Accessibility ON karo!", Toast.LENGTH_SHORT).show()
+                } else {
+                    service.clickByText(target) { msg, onConfirm ->
+                        runOnUiThread { showSafetyDialog(msg, onConfirm) }
+                    }
+                }
+            }
+            "TYPE" -> service?.typeText(target)
+            "SCROLL_DOWN" -> service?.scrollScreen("DOWN")
+            "SCROLL_UP" -> service?.scrollScreen("UP")
+            "BACK", "HOME", "RECENTS", "NOTIFICATIONS" -> service?.performGlobal(action.uppercase())
+            "SEARCH_YOUTUBE" -> {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(target)}"))
+                startActivity(intent)
+            }
+            "SEARCH_GOOGLE" -> {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(target)}"))
+                startActivity(intent)
+            }
+            "CALL" -> {
+                val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$target"))
+                startActivity(intent)
+            }
+        }
+    }
+
+    private fun openAppByName(appName: String) {
+        val pm = packageManager
+        val intent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val apps = pm.queryIntentActivities(intent, 0)
+        val query = appName.lowercase().trim()
+
+        for (app in apps) {
+            val label = app.loadLabel(pm).toString().lowercase()
+            if (label.contains(query) || query.contains(label)) {
+                val launchIntent = pm.getLaunchIntentForPackage(app.activityInfo.packageName)
+                if (launchIntent != null) {
+                    startActivity(launchIntent)
+                    return
+                }
+            }
+        }
+        Toast.makeText(this, "'$appName' app mali nahi!", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showSafetyDialog(message: String, onConfirm: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("⚠️ Pari Safety Lock")
+            .setMessage(message)
+            .setCancelable(false)
+            .setPositiveButton("Yes, Allow") { _, _ -> onConfirm() }
+            .setNegativeButton("No, Cancel") { dialog, _ ->
+                dialog.dismiss()
+                Toast.makeText(this, "Action Blocked", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
     private fun speakWithPariVoice(text: String, onDone: () -> Unit) {
         val prefs = getSharedPreferences("MyAIPrefs", Context.MODE_PRIVATE)
         val elevenKey = prefs.getString("eleven_key", "") ?: ""
 
         if (elevenKey.isEmpty()) {
-            // Fallback to phone's built-in TTS if ElevenLabs key not set
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pari_tts")
             handler.postDelayed({ onDone() }, 2500)
             return
@@ -363,9 +464,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             put("text", text)
             put("model_id", "eleven_multilingual_v2")
             put("voice_settings", JSONObject().apply {
-                put("stability", 0.35)
+                put("stability", 0.30)
                 put("similarity_boost", 0.80)
-                put("style", 0.65)
+                put("style", 0.75)
                 put("use_speaker_boost", true)
             })
         }
