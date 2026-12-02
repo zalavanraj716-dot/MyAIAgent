@@ -305,7 +305,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             put("model", "openai/gpt-oss-120b")
             put("messages", JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content",
-                    "Your name is Pari. You are a warm, smart, personal Android AI voice assistant. Keep replies short, natural, and conversational in the user's language (Gujarati/Hinglish/English)."))
+                    "Your name is Pari. Talk like a real, warm, expressive Indian girl—friendly, caring, playful, and natural with genuine emotions and hav-bhav. Match the user's language (Gujarati, Hinglish, or English). Keep replies short (1-3 sentences), use natural pauses (... or !), and NEVER use emojis, bullet points, or markdown symbols because your reply is spoken aloud."))
                 put(JSONObject().put("role", "user").put("content", userMessage))
             })
         }
@@ -362,6 +362,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val json = JSONObject().apply {
             put("text", text)
             put("model_id", "eleven_multilingual_v2")
+            put("voice_settings", JSONObject().apply {
+                put("stability", 0.35)
+                put("similarity_boost", 0.80)
+                put("style", 0.65)
+                put("use_speaker_boost", true)
+            })
         }
 
         val body = json.toString().toRequestBody("application/json".toMediaType())
