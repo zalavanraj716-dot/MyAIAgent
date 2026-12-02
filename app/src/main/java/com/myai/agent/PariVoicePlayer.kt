@@ -7,7 +7,6 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.widget.Toast
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -22,8 +21,8 @@ object PariVoicePlayer {
 
     private val handler = Handler(Looper.getMainLooper())
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
     private var mediaPlayer: MediaPlayer? = null
@@ -53,85 +52,39 @@ object PariVoicePlayer {
 
         stop()
 
-        if (elevenKey.isEmpty()) {
-            handler.post {
-                Toast.makeText(
-                    appCtx,
-                    "⚠️ ElevenLabs API Key save nathi! 'Brains' ma key nakho.",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-            speakFallbackTts(appCtx, displayText, persona, onDone)
+        if (elevenKey.isEmpty() || voiceId.isEmpty()) {
+            speakNaturalTts(appCtx, displayText, persona, onDone)
             return
         }
 
         val textForEleven = spokenText.ifBlank { displayText }
-        requestElevenLabs(
-            appCtx = appCtx,
-            apiKey = elevenKey,
-            voiceId = voiceId,
-            text = textForEleven,
-            modelId = "eleven_multilingual_v2",
-            includeStyle = true,
-            onSuccessAudio = { bytes ->
-                playMp3Bytes(appCtx, bytes, onDone) {
-                    speakFallbackTts(appCtx, displayText, persona, onDone)
-                }
-            },
-            onFail = { code, reason ->
-                if (code == 400 || code == 422) {
-                    requestElevenLabs(
-                        appCtx = appCtx,
-                        apiKey = elevenKey,
-                        voiceId = voiceId,
-                        text = textForEleven,
-                        modelId = "eleven_flash_v2_5",
-                        includeStyle = false,
-                        onSuccessAudio = { bytes ->
-                            playMp3Bytes(appCtx, bytes, onDone) {
-                                speakFallbackTts(appCtx, displayText, persona, onDone)
-                            }
-                        },
-                        onFail = { code2, reason2 ->
-                            handler.post {
-                                Toast.makeText(appCtx, "ElevenLabs Error ($code2): $reason2", Toast.LENGTH_LONG).show()
-                            }
-                            speakFallbackTts(appCtx, displayText, persona, onDone)
-                        }
-                    )
-                } else {
-                    handler.post {
-                        Toast.makeText(appCtx, "ElevenLabs Error ($code): $reason", Toast.LENGTH_LONG).show()
-                    }
-                    speakFallbackTts(appCtx, displayText, persona, onDone)
-                }
+        requestEleven(appCtx, elevenKey, voiceId, textForEleven, { bytes ->
+            playMp3Bytes(appCtx, bytes, onDone) {
+                speakNaturalTts(appCtx, displayText, persona, onDone)
             }
-        )
+        }, {
+            // Free tier 402 or quota error -> seamlessly use natural Girl/Boy TTS without error popup
+            speakNaturalTts(appCtx, displayText, persona, onDone)
+        })
     }
 
-    private fun requestElevenLabs(
+    private fun requestEleven(
         appCtx: Context,
         apiKey: String,
         voiceId: String,
         text: String,
-        modelId: String,
-        includeStyle: Boolean,
         onSuccessAudio: (ByteArray) -> Unit,
-        onFail: (Int, String) -> Unit
+        onFallback: () -> Unit
     ) {
-        val voiceSettings = JSONObject().apply {
-            put("stability", 0.32)
-            put("similarity_boost", 0.80)
-            if (includeStyle) {
-                put("style", 0.68)
-                put("use_speaker_boost", true)
-            }
-        }
-
         val json = JSONObject().apply {
             put("text", text)
-            put("model_id", modelId)
-            put("voice_settings", voiceSettings)
+            put("model_id", "eleven_multilingual_v2")
+            put("voice_settings", JSONObject().apply {
+                put("stability", 0.35)
+                put("similarity_boost", 0.78)
+                put("style", 0.55)
+                put("use_speaker_boost", true)
+            })
         }
 
         val body = json.toString().toRequestBody("application/json".toMediaType())
@@ -143,28 +96,18 @@ object PariVoicePlayer {
             .build()
 
         httpClient.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                onFail(0, e.message ?: "Network error")
-            }
+            override fun onFailure(call: Call, e: IOException) = onFallback()
 
             override fun onResponse(call: Call, response: Response) {
                 if (!response.isSuccessful) {
-                    val errBody = response.body?.string() ?: ""
-                    val msg = try {
-                        val obj = JSONObject(errBody)
-                        obj.optJSONObject("detail")?.optString("message")
-                            ?: obj.optString("detail", errBody.take(90))
-                    } catch (_: Exception) {
-                        errBody.take(90)
-                    }
-                    onFail(response.code, msg.ifBlank { "HTTP ${response.code}" })
+                    onFallback()
                     return
                 }
                 val bytes = response.body?.bytes()
                 if (bytes != null && bytes.size > 100) {
                     onSuccessAudio(bytes)
                 } else {
-                    onFail(response.code, "Empty audio received")
+                    onFallback()
                 }
             }
         })
@@ -209,51 +152,59 @@ object PariVoicePlayer {
                     prepare()
                     start()
                 }
-            } catch (e: Exception) {
-                Toast.makeText(appCtx, "Audio Play Error: ${e.message}", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
                 onError()
             }
         }
     }
 
-    private fun speakFallbackTts(
+    private fun speakNaturalTts(
         appCtx: Context,
         text: String,
         persona: String,
         onDone: () -> Unit
     ) {
         handler.post {
-            val doSpeak = {
-                tts?.language = Locale("gu", "IN")
-                tts?.setPitch(if (persona == "BOY") 0.80f else 1.15f)
-                tts?.setSpeechRate(1.02f)
+            val runTts = {
+                val guLocale = Locale("gu", "IN")
+                val res = tts?.isLanguageAvailable(guLocale) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                tts?.language = if (res >= TextToSpeech.LANG_AVAILABLE) guLocale else Locale("hi", "IN")
 
-                var doneCalled = false
-                val finishOnce = {
-                    if (!doneCalled) {
-                        doneCalled = true
+                if (persona == "BOY") {
+                    tts?.setPitch(0.78f)
+                    tts?.setSpeechRate(1.04f)
+                } else {
+                    tts?.setPitch(1.18f)
+                    tts?.setSpeechRate(1.00f)
+                }
+
+                var finished = false
+                val completeOnce = {
+                    if (!finished) {
+                        finished = true
                         handler.post { onDone() }
                     }
                 }
 
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
-                    override fun onDone(utteranceId: String?) { finishOnce() }
+                    override fun onDone(utteranceId: String?) = completeOnce()
                     @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) { finishOnce() }
+                    override fun onError(utteranceId: String?) = completeOnce()
                 })
 
                 tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pari_${System.currentTimeMillis()}")
-                handler.postDelayed({ finishOnce() }, 5000L)
+                val estimatedMs = (text.length * 85L).coerceIn(2200L, 9000L)
+                handler.postDelayed({ completeOnce() }, estimatedMs)
             }
 
             if (tts != null && ttsReady) {
-                doSpeak()
+                runTts()
             } else {
                 tts = TextToSpeech(appCtx) { status ->
                     if (status == TextToSpeech.SUCCESS) {
                         ttsReady = true
-                        doSpeak()
+                        runTts()
                     } else {
                         handler.post { onDone() }
                     }
