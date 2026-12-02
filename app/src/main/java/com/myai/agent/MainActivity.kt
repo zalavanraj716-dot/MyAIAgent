@@ -446,9 +446,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        if (lower.contains("pari") || lower.contains("પરી")) {
+        if (Regex("(?i)(pari|પરી|ભરી|ફરી)").containsMatchIn(lower)) {
             val commandAfterWake = spoken
-                .replace(Regex("(?i)(hi|hey|hello)?\\s*(pari|પરી)"), "")
+                .replace(Regex("(?i)(hi|hey|hello|હાય|હા|હે)?\\s*(pari|પરી|ભરી|ફરી)"), "")
                 .trim()
             if (commandAfterWake.length > 2) {
                 addBubble("🎤 $spoken", isUser = true)
@@ -742,9 +742,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun callGroq(apiKey: String, prompt: String, onSuccess: (JSONObject) -> Unit, onError: (String) -> Unit) {
         val json = JSONObject().apply {
             put("model", "openai/gpt-oss-120b")
-            put("max_tokens", 130)
+            put("max_tokens", 800)
             put("temperature", 0.75)
-            put("response_format", JSONObject().put("type", "json_object"))
+            put("reasoning_effort", "low")
             put("messages", JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", getSystemPrompt()))
                 put(JSONObject().put("role", "user").put("content", prompt))
