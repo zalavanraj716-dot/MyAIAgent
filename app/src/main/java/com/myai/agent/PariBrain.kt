@@ -27,7 +27,7 @@ object PariBrain {
         if (chatMemory.isEmpty()) return userMessage
         val sb = StringBuilder("Recent conversation:\n")
         for ((u, a) in chatMemory.takeLast(3)) {
-            sb.append("User: $u\nPari:$a\n")
+            sb.append("User: $u\nPari: $a\n")
         }
         sb.append("Current command: $userMessage")
         return sb.toString()
@@ -45,15 +45,15 @@ object PariBrain {
             {"reply": "short Gujarati reply", "steps": [{"action": "ACTION_NAME", "target": "value"}]}
 
             Available ACTION_NAME values:
-            - NONE (target: "") -> for normal chat only
+            - NONE (target: "")
             - OPEN_APP (target: app name like "Instagram", "YouTube", "WhatsApp", "Chrome", "Settings", "Camera")
             - WAIT (target: milliseconds like "2500")
             - CLICK (target: button text or icon name on screen like "Reels", "Search", "Like", "Send", "Play")
             - TYPE (target: text to type into input field)
-            - SUBMIT (target: "") -> presses Enter/Search on keyboard
+            - SUBMIT (target: "")
             - SCROLL_DOWN (target: count like "1" or "3")
             - SCROLL_UP (target: count like "1" or "2")
-            - AUTO_SCROLL (target: "") -> continuous auto scrolling
+            - AUTO_SCROLL (target: "")
             - STOP_SCROLL (target: "")
             - BACK (target: "")
             - HOME (target: "")
@@ -62,12 +62,6 @@ object PariBrain {
             - SEARCH_YOUTUBE (target: search query)
             - SEARCH_GOOGLE (target: search query)
             - CALL (target: phone number)
-
-            Example 1 ("Instagram ma jaine 3 reel scroll kar"):
-            {"reply": "હા ચોક્કસ! ઇન્સ્ટાગ્રામ ખોલીને ત્રણ રીલ્સ સ્ક્રોલ કરું છું.", "steps": [{"action": "OPEN_APP", "target": "Instagram"}, {"action": "WAIT", "target": "2500"}, {"action": "CLICK", "target": "Reels"}, {"action": "WAIT", "target": "1500"}, {"action": "SCROLL_DOWN", "target": "3"}]}
-
-            Example 2 ("YouTube khol ane Gujarati garba search kar"):
-            {"reply": "અરે વાહ, હમણાં જ યુટ્યુબ પર ગુજરાતી ગરબા શોધું છું!", "steps": [{"action": "SEARCH_YOUTUBE", "target": "Gujarati garba"}]}
         """.trimIndent()
     }
 
@@ -80,10 +74,10 @@ object PariBrain {
     ) {
         val lower = userMessage.lowercase().trim()
 
-        // 0ms Instant Local Shortcuts for common full commands
+        // 0ms Instant Shortcuts
         if ((lower.contains("instagram") || lower.contains("ઇન્સ્ટાગ્રામ")) &&
             (lower.contains("reel") || lower.contains("રીલ") || lower.contains("scroll") || lower.contains("સ્ક્રોલ"))) {
-            val countMatch = Regex("(\\d+)").find(lower)?.groupValues?.get(1) ?: "2"
+            val countMatch = Regex("(\\d+)").find(lower)?.groupValues?.get(1) ?: "3"
             val steps = JSONArray().apply {
                 put(JSONObject().put("action", "OPEN_APP").put("target", "Instagram"))
                 put(JSONObject().put("action", "WAIT").put("target", "2500"))
@@ -101,7 +95,7 @@ object PariBrain {
             return
         }
 
-        if (lower == "scroll" || lower == "scroll down" || lower.contains("નીચે સ્ક્રોલ") || lower.contains("આગળ સ્ક્રોલ")) {
+        if (lower == "scroll" || lower == "scroll down" || lower.contains("નીચે સ્ક્રોલ") || lower.contains("આગળ સ્ક્રોલ") || lower.contains("રીલ સ્ક્રોલ")) {
             val countMatch = Regex("(\\d+)").find(lower)?.groupValues?.get(1) ?: "1"
             val steps = JSONArray().put(JSONObject().put("action", "SCROLL_DOWN").put("target", countMatch))
             val reply = "થઈ ગયું!"
@@ -149,7 +143,7 @@ object PariBrain {
                 onResult(reply, steps, provider)
             }
             val fail: (String) -> Unit = { err ->
-                tryNext(index + 1, "$provider:$err")
+                tryNext(index + 1, "$provider: $err")
             }
 
             when (provider) {

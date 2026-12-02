@@ -12,7 +12,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
@@ -28,7 +32,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnOverlay: TextView
     private lateinit var btnApiKey: TextView
     private lateinit var btnWakeWord: TextView
+    private lateinit var btnMic: TextView
     private lateinit var statusPill: TextView
+
+    private var localRecognizer: SpeechRecognizer? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,7 +43,7 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = Color.parseColor("#0B0F1A")
         window.navigationBarColor = Color.parseColor("#0B0F1A")
 
-        checkAudioPermission()
+        requestAllPermissions()
 
         AIControlService.onChatSync = { userMsg, pariReply, actionTag ->
             runOnUiThread {
@@ -61,7 +68,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(14), dp(12), dp(12))
         }
 
-        // Header
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -81,7 +87,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val appSub = TextView(this).apply {
-            text = "Google-Style Popup & Full Control"
+            text = "Always-Ready Gujarati AI Agent"
             textSize = 12f
             setTextColor(Color.parseColor("#94A3B8"))
         }
@@ -101,7 +107,6 @@ class MainActivity : AppCompatActivity() {
         header.addView(titleBox)
         header.addView(statusPill)
 
-        // Control Bar (4 Live Status Pills)
         val controlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -109,14 +114,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnPerm = makeStatusButton("🔴 Access") {
+            Toast.makeText(this, "Installed Apps -> Pari AI -> ON karo", Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
 
         btnOverlay = makeStatusButton("🔴 Float") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Pari AI ne Display Over Other Apps allow karo", Toast.LENGTH_LONG).show()
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             } else {
                 AIControlService.instance?.showMiniPill()
+                Toast.makeText(this, "Floating Button Active!", Toast.LENGTH_SHORT).show()
                 refreshAllStatuses()
             }
         }
@@ -126,11 +134,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnWakeWord = makeStatusButton("⚪ Hi Pari") {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+                requestAllPermissions()
+                return@makeStatusButton
+            }
             val service = AIControlService.instance
             if (service == null) {
-                Toast.makeText(this, "Pehla 'Access' ON karo!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Pehla 'Access' ON karo jethi app bandh hoy to pan Hi Pari chale!", Toast.LENGTH_LONG).show()
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             } else {
-                service.setWakeWordActive(!AIControlService.isWakeWordEnabled)
+                val nextState = !AIControlService.isWakeWordEnabled
+                service.setWakeWordActive(nextState)
+                Toast.makeText(
+                    this,
+                    if (nextState) "🟢 Hi Pari ON! Have app bandh hase to pan sambhalse" else "⚪ Hi Pari OFF",
+                    Toast.LENGTH_SHORT
+                ).show()
                 refreshAllStatuses()
             }
         }
@@ -140,7 +160,6 @@ class MainActivity : AppCompatActivity() {
         controlBar.addView(btnApiKey, makeWeightParams(1f, dp(4)))
         controlBar.addView(btnWakeWord, makeWeightParams(1.1f, 0))
 
-        // Chat Area
         scrollView = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
@@ -154,7 +173,6 @@ class MainActivity : AppCompatActivity() {
         }
         scrollView.addView(chatContainer)
 
-        // Bottom Input Bar
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -172,63 +190,33 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val btnMic = TextView(this).apply {
+        btnMic = TextView(this).apply {
             text = "🎤"
-            textSize = 18f
+            textSize = 19f
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(14), dp(9), dp(14), dp(9))
             background = makePill("#3B0764", "#A855F7", 24f)
-            setOnClickListener {
-                val service = AIControlService.instance
-                if (service == null) {
-                    Toast.makeText(this@MainActivity, "Pehla 'Access' ON karo!", Toast.LENGTH_SHORT).show()
-                } else {
-                    service.triggerAssistantPopupManually()
-                }
-            }
+            addPressEffect(this)
+            setOnClickListener { handleMicButtonClick() }
         }
 
         val btnSend = TextView(this).apply {
             text = "➤"
-            textSize = 18f
+            textSize = 19f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(15), dp(9), dp(15), dp(9))
             background = makePill("#2563EB", "#60A5FA", 24f)
+            addPressEffect(this)
             setOnClickListener {
                 val msg = inputBox.text.toString().trim()
                 if (msg.isNotEmpty()) {
                     inputBox.text.clear()
-                    addBubble(msg, isUser = true)
-                    setStatus("Thinking...", "#FACC15")
-                    PariBrain.processCommand(
-                        context = this@MainActivity,
-                        userMessage = msg,
-                        onStatus = { st -> runOnUiThread { setStatus(st, "#FACC15") } },
-                        onResult = { reply, steps, source ->
-                            runOnUiThread {
-                                addBubble(reply, isUser = false)
-                                if (steps.length() > 0) {
-                                    addBubble("⚡ $source • ${steps.length()} steps", isUser = false, isAction = true)
-                                    val service = AIControlService.instance
-                                    if (service == null) {
-                                        Toast.makeText(this@MainActivity, "Pehla 'Access' ON karo!", Toast.LENGTH_LONG).show()
-                                    } else {
-                                        service.executeStepSequence(steps)
-                                    }
-                                }
-                                AIControlService.instance?.speakOut(reply) {
-                                    runOnUiThread { setStatus("Ready", "#38BDF8") }
-                                } ?: setStatus("Ready", "#38BDF8")
-                            }
-                        },
-                        onError = { err ->
-                            runOnUiThread {
-                                setStatus("Error", "#F87171")
-                                addBubble("AI Error: $err", isUser = false)
-                            }
-                        }
-                    )
+                    sendTextCommand(msg)
                 }
             }
         }
@@ -247,8 +235,103 @@ class MainActivity : AppCompatActivity() {
         root.addView(bottomBar)
         setContentView(root)
 
-        addBubble("નમસ્તે! ઉપર 'Access', 'Float' અને 'Hi Pari' ON કરી દો. હવે તમે કોઈ પણ એપમાં હશો અને 'Hi Pari' બોલશો તો Google Assistant જેવું નીચે પોપઅપ ખુલશે અને આખો કમાન્ડ પૂરો કરશે!", isUser = false)
+        addBubble("નમસ્તે! ઉપર 'Access', 'Float' અને 'Hi Pari' ON કરી દો. પછી એપ બંધ હશે તો પણ 'Hi Pari' બોલતા જ Google જેવું પોપઅપ ખુલશે!", isUser = false)
         refreshAllStatuses()
+    }
+
+    private fun handleMicButtonClick() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED) {
+            requestAllPermissions()
+            return
+        }
+        val service = AIControlService.instance
+        val canDraw = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+
+        if (service != null && canDraw) {
+            service.triggerAssistantPopupManually()
+        } else {
+            // Built-in fallback mic so button ALWAYS works inside app!
+            startLocalMicFallback()
+        }
+    }
+
+    private fun startLocalMicFallback() {
+        try {
+            localRecognizer?.destroy()
+            localRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            localRecognizer?.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    setStatus("Listening...", "#4ADE80")
+                    btnMic.text = "🔴"
+                }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {
+                    btnMic.text = "🎤"
+                }
+                override fun onError(error: Int) {
+                    btnMic.text = "🎤"
+                    setStatus("Ready", "#38BDF8")
+                    Toast.makeText(this@MainActivity, "Fari mic dabavine bolo", Toast.LENGTH_SHORT).show()
+                }
+                override fun onResults(results: Bundle?) {
+                    btnMic.text = "🎤"
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()?.trim() ?: ""
+                    if (spoken.isNotEmpty()) {
+                        sendTextCommand(spoken)
+                    } else {
+                        setStatus("Ready", "#38BDF8")
+                    }
+                }
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "gu-IN")
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+            }
+            localRecognizer?.startListening(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Mic error: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun sendTextCommand(msg: String) {
+        addBubble(msg, isUser = true)
+        setStatus("Thinking...", "#FACC15")
+        PariBrain.processCommand(
+            context = this,
+            userMessage = msg,
+            onStatus = { st -> runOnUiThread { setStatus(st, "#FACC15") } },
+            onResult = { reply, steps, source ->
+                runOnUiThread {
+                    addBubble(reply, isUser = false)
+                    if (steps.length() > 0) {
+                        addBubble("⚡ $source • ${steps.length()} steps", isUser = false, isAction = true)
+                        val service = AIControlService.instance
+                        if (service == null) {
+                            Toast.makeText(this, "Pehla 'Access' ON karo!", Toast.LENGTH_LONG).show()
+                        } else {
+                            service.executeStepSequence(steps)
+                        }
+                    }
+                    AIControlService.instance?.speakOut(reply) {
+                        runOnUiThread { setStatus("Ready", "#38BDF8") }
+                    } ?: setStatus("Ready", "#38BDF8")
+                }
+            },
+            onError = { err ->
+                runOnUiThread {
+                    setStatus("Error", "#F87171")
+                    addBubble("AI Error: $err", isUser = false)
+                }
+            }
+        )
     }
 
     override fun onResume() {
@@ -382,8 +465,21 @@ class MainActivity : AppCompatActivity() {
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(6), dp(9), dp(6), dp(9))
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(6), dp(10), dp(6), dp(10))
+            addPressEffect(this)
             setOnClickListener { onClick() }
+        }
+    }
+
+    private fun addPressEffect(view: View) {
+        view.setOnTouchListener { v, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> v.alpha = 0.65f
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.alpha = 1.0f
+            }
+            false
         }
     }
 
@@ -404,10 +500,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun checkAudioPermission() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+    private fun requestAllPermissions() {
+        val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 101)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        localRecognizer?.destroy()
     }
 }
