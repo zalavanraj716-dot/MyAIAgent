@@ -317,12 +317,17 @@ class MainActivity : AppCompatActivity() {
             }
             .setNeutralButton("🔊 Test Voice") { _, _ ->
                 saveSelection()
-                val sample = if (VoiceConfig.getPersona(this) == "BOY")
+                val isBoy = VoiceConfig.getPersona(this) == "BOY"
+                val sampleGu = if (isBoy)
                     "અરે હા ભાઈ, બોલ શું કામ કરવાનું છે? હમણાં જ કરી નાખું!"
                 else
                     "અરે વાહ! હું પરી છું, બોલો ને આજે શું કામ કરવાનું છે?"
-                AIControlService.instance?.speakOut(sample) {}
-                    ?: Toast.makeText(this, "Test mate pehla 'Access' ON karo!", Toast.LENGTH_SHORT).show()
+                val sampleSpoken = if (isBoy)
+                    "अरे हा भाई, बोल शूं काम करवानुं छे? हमणां ज करी नाखूं!"
+                else
+                    "अरे वाह! हूं परी छूं, बोलो ने आज शूं काम करवानुं छे?"
+                Toast.makeText(this, "🔊 Testing Voice...", Toast.LENGTH_SHORT).show()
+                PariVoicePlayer.speak(this, sampleGu, sampleSpoken) {}
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -389,7 +394,7 @@ class MainActivity : AppCompatActivity() {
             context = this,
             userMessage = msg,
             onStatus = { st -> runOnUiThread { setStatus(st, "#FACC15") } },
-            onResult = { reply, steps, source ->
+            onResult = { reply, spoken, steps, source ->
                 runOnUiThread {
                     addBubble(reply, isUser = false)
                     if (steps.length() > 0) {
@@ -401,9 +406,16 @@ class MainActivity : AppCompatActivity() {
                             service.executeStepSequence(steps)
                         }
                     }
-                    AIControlService.instance?.speakOut(reply) {
-                        runOnUiThread { setStatus("Ready", "#38BDF8") }
-                    } ?: setStatus("Ready", "#38BDF8")
+                    val svc = AIControlService.instance
+                    if (svc != null) {
+                        svc.speakOut(reply, spoken) {
+                            runOnUiThread { setStatus("Ready", "#38BDF8") }
+                        }
+                    } else {
+                        PariVoicePlayer.speak(this, reply, spoken) {
+                            runOnUiThread { setStatus("Ready", "#38BDF8") }
+                        }
+                    }
                 }
             },
             onError = { err ->
@@ -429,7 +441,8 @@ class MainActivity : AppCompatActivity() {
         btnPerm.background = makePill(if (permOk) "#052E16" else "#450A0A", if (permOk) "#22C55E" else "#EF4444", 16f)
 
         val persona = VoiceConfig.getPersona(this)
-        btnVoice.text = if (persona == "BOY") "👨 Voice" else "👩 Voice"
+        val vNum = VoiceConfig.VOICES.indexOfFirst { it.id == VoiceConfig.getSelectedVoiceId(this) }.coerceAtLeast(0) + 1
+        btnVoice.text = (if (persona == "BOY") "👨 V" else "👩 V") + vNum
         btnVoice.setTextColor(Color.parseColor("#C084FC"))
         btnVoice.background = makePill("#2E1065", "#A855F7", 16f)
 

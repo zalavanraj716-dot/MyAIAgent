@@ -27,7 +27,7 @@ object PariBrain {
         if (chatMemory.isEmpty()) return userMessage
         val sb = StringBuilder("Recent conversation:\n")
         for ((u, a) in chatMemory.takeLast(3)) {
-            sb.append("User: $u\nAssistant:$a\n")
+            sb.append("User: $u\nAssistant: $a\n")
         }
         sb.append("Current command: $userMessage")
         return sb.toString()
@@ -53,42 +53,20 @@ object PariBrain {
 
         return """
             $personaStyle
-            ALWAYS reply in natural spoken Gujarati script (ગુજરાતી). Keep reply 1-2 short natural sentences. NEVER use emojis or markdown.
+            ALWAYS reply in natural spoken Gujarati (1-2 short natural sentences). NEVER use emojis or markdown.
             SAFETY RULE: NEVER open or control UPI/banking/payment apps (GPay, PhonePe, Paytm, BHIM, Bank apps). For all other phone actions, execute freely.
             Current visible screen elements: [$visibleScreen]
 
             Break down the user's ENTIRE command into ALL required sequential steps from start to finish. NEVER stop halfway!
-            Return ONLY valid JSON:
-            {"reply": "short Gujarati reply", "steps": [{"action": "ACTION_NAME", "target": "value"}]}
+            Return ONLY valid JSON with these 3 fields:
+            {
+              "reply": "Gujarati script reply to show on screen (ગુજરાતી)",
+              "spoken": "EXACT same Gujarati sentence written phonetically in Devanagari Hindi script (देवनागरी) so the voice engine pronounces Gujarati naturally with Indian hav-bhav, e.g. 'अरे वाह! हूं परी छूं, हमणां ज करी दउं छूं!'",
+              "steps": [{"action": "ACTION_NAME", "target": "value"}]
+            }
 
             Available ACTION_NAME values:
-            - NONE (target: "")
-            - OPEN_APP (target: app name like "Instagram", "YouTube", "WhatsApp", "Chrome", "Settings", "Camera", "Gallery")
-            - WAIT (target: milliseconds like "2500")
-            - CLICK (target: button text or icon name on screen like "Reels", "Search", "Like", "Send", "Play")
-            - LONG_CLICK (target: button text on screen)
-            - TYPE (target: text to type into active box)
-            - SUBMIT (target: "")
-            - SCROLL_DOWN (target: count like "1" or "3")
-            - SCROLL_UP (target: count like "1" or "2")
-            - AUTO_SCROLL (target: "")
-            - STOP_SCROLL (target: "")
-            - BACK (target: "")
-            - HOME (target: "")
-            - RECENTS (target: "")
-            - NOTIFICATIONS (target: "")
-            - QUICK_SETTINGS (target: "")
-            - SCREENSHOT (target: "")
-            - LOCK_SCREEN (target: "")
-            - VOLUME_UP (target: "")
-            - VOLUME_DOWN (target: "")
-            - MUTE (target: "")
-            - MEDIA_PLAY_PAUSE (target: "")
-            - MEDIA_NEXT (target: "")
-            - OPEN_SETTINGS (target: "wifi" or "bluetooth" or "display" or "main")
-            - SEARCH_YOUTUBE (target: search query)
-            - SEARCH_GOOGLE (target: search query)
-            - CALL (target: phone number)
+            - NONE, OPEN_APP, WAIT, CLICK, LONG_CLICK, TYPE, SUBMIT, SCROLL_DOWN, SCROLL_UP, AUTO_SCROLL, STOP_SCROLL, BACK, HOME, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, SCREENSHOT, LOCK_SCREEN, VOLUME_UP, VOLUME_DOWN, MUTE, MEDIA_PLAY_PAUSE, MEDIA_NEXT, OPEN_SETTINGS, SEARCH_YOUTUBE, SEARCH_GOOGLE, CALL
         """.trimIndent()
     }
 
@@ -96,19 +74,21 @@ object PariBrain {
         context: Context,
         userMessage: String,
         onStatus: (String) -> Unit,
-        onResult: (reply: String, steps: JSONArray, source: String) -> Unit,
+        onResult: (reply: String, spoken: String, steps: JSONArray, source: String) -> Unit,
         onError: (String) -> Unit
     ) {
         val lower = userMessage.lowercase().trim()
 
-        // Hard block UPI / Banking commands
         if (SafetyGuard.isUpiBlocked("", lower)) {
-            val reply = "માફ કરજો, UPI અને બેંકિંગ એપ્સ સેફ્ટી માટે લોક રાખી છે. બાકીનું કોઈ પણ કામ કહો!"
-            onResult(reply, JSONArray(), "UPI Lock")
+            onResult(
+                "માફ કરજો, UPI અને બેંકિંગ એપ્સ સેફ્ટી માટે લોક રાખી છે. બાકીનું કોઈ પણ કામ કહો!",
+                "माफ करजो, यू पी आई अने बैंकिंग एप्स सेफ्टी माटे लॉक राखी छे. बाकीनुं कोई पण काम कहो!",
+                JSONArray(),
+                "UPI Lock"
+            )
             return
         }
 
-        // 0ms Instant Shortcuts
         if ((lower.contains("instagram") || lower.contains("ઇન્સ્ટાગ્રામ")) &&
             (lower.contains("reel") || lower.contains("રીલ") || lower.contains("scroll") || lower.contains("સ્ક્રોલ"))) {
             val countMatch = Regex("(\\d+)").find(lower)?.groupValues?.get(1) ?: "3"
@@ -123,24 +103,23 @@ object PariBrain {
                     put(JSONObject().put("action", "SCROLL_DOWN").put("target", countMatch))
                 }
             }
-            val reply = if (VoiceConfig.getPersona(context) == "BOY")
-                "હા ભાઈ, હમણાં જ ઇન્સ્ટાગ્રામ ખોલીને રીલ્સ સ્ક્રોલ કરી દઉં!"
-            else
-                "હા ચોક્કસ ને! ઇન્સ્ટાગ્રામ ખોલીને રીલ્સ સ્ક્રોલ કરું છું."
+            val isBoy = VoiceConfig.getPersona(context) == "BOY"
+            val reply = if (isBoy) "હા ભાઈ, હમણાં જ ઇન્સ્ટાગ્રામ ખોલીને રીલ્સ સ્ક્રોલ કરી દઉં!" else "હા ચોક્કસ ને! ઇન્સ્ટાગ્રામ ખોલીને રીલ્સ સ્ક્રોલ કરું છું."
+            val spoken = if (isBoy) "हा भाई, हमणां ज इंस्टाग्राम खोलीने रील्स स्क्रॉल करी दउं!" else "हा चोक्कस ने! इंस्टाग्राम खोलीने रील्स स्क्रॉल करूं छूं."
             remember(userMessage, reply)
-            onResult(reply, steps, "Instant")
+            onResult(reply, spoken, steps, "Instant")
             return
         }
 
         if (lower.contains("screenshot") || lower.contains("સ્ક્રીનશોટ")) {
             val steps = JSONArray().put(JSONObject().put("action", "SCREENSHOT").put("target", ""))
-            onResult("લો, સ્ક્રીનશોટ લઈ લીધો!", steps, "Instant")
+            onResult("લો, સ્ક્રીનશોટ લઈ લીધો!", "लो, स्क्रीनशॉट लई लीधो!", steps, "Instant")
             return
         }
 
         if (lower == "stop" || lower == "બસ" || lower.contains("રોક")) {
             val steps = JSONArray().put(JSONObject().put("action", "STOP_SCROLL").put("target", ""))
-            onResult("સારું, રોકી દીધું!", steps, "Instant")
+            onResult("સારું, રોકી દીધું!", "सारूं, रोकी दीधूं!", steps, "Instant")
             return
         }
 
@@ -171,11 +150,12 @@ object PariBrain {
             val (provider, key) = chain[index]
             val ok: (JSONObject) -> Unit = { res ->
                 val reply = res.optString("reply", "હા, થઈ ગયું!")
+                val spoken = res.optString("spoken", reply).ifBlank { reply }
                 val steps = res.optJSONArray("steps") ?: JSONArray()
                 remember(userMessage, reply)
-                onResult(reply, steps, provider)
+                onResult(reply, spoken, steps, provider)
             }
-            val fail: (String) -> Unit = { err -> tryNext(index + 1, "$provider:$err") }
+            val fail: (String) -> Unit = { err -> tryNext(index + 1, "$provider: $err") }
 
             when (provider) {
                 "Gemini" -> callGemini(key, sysPrompt, prompt, ok, fail)
@@ -192,7 +172,7 @@ object PariBrain {
         if (start != -1 && end != -1 && end > start) {
             return JSONObject(raw.substring(start, end + 1))
         }
-        return JSONObject().put("reply", raw.trim()).put("steps", JSONArray())
+        return JSONObject().put("reply", raw.trim()).put("spoken", raw.trim()).put("steps", JSONArray())
     }
 
     private fun callGemini(apiKey: String, sysPrompt: String, prompt: String, onSuccess: (JSONObject) -> Unit, onError: (String) -> Unit) {

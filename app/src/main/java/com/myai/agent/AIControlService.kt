@@ -589,12 +589,11 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
             if (commandAfterWake.length > 2) {
                 executeFullVoiceCommand(commandAfterWake)
             } else {
-                val greet = if (VoiceConfig.getPersona(this) == "BOY")
-                    "હા ભાઈ બોલ, સાંભળું છું!"
-                else
-                    "હા બોલો ને, હું સાંભળું છું!"
+                val isBoy = VoiceConfig.getPersona(this) == "BOY"
+                val greet = if (isBoy) "હા ભાઈ બોલ, સાંભળું છું!" else "હા બોલો ને, હું સાંભળું છું!"
+                val greetSpoken = if (isBoy) "हा भाई बोल, सांभळूं छूं!" else "हा बोलो ने, हूं सांभळूं छूं!"
                 showAssistantPopup("🎤 સાંભળું છું...", "✨ Hi Pari", greet)
-                speakOut(greet) {
+                speakOut(greet, greetSpoken) {
                     isListeningForCommand = true
                     startSpeechSilently()
                 }
@@ -611,7 +610,7 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
             context = this,
             userMessage = command,
             onStatus = { st -> updateAssistantPopup("🧠 $st", null, null, null) },
-            onResult = { reply, steps, source ->
+            onResult = { reply, spoken, steps, source ->
                 handler.post {
                     updateAssistantPopup("⚡ $source", "🗣️ $command", reply, "")
                     onChatSync?.invoke(command, reply, if (steps.length() > 0) "$source • ${steps.length()} steps" else source)
@@ -622,7 +621,7 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                         }
                     }
 
-                    speakOut(reply) {
+                    speakOut(reply, spoken) {
                         if (steps.length() == 0) scheduleAutoClose(3000L)
                         if (isWakeWordEnabled) handler.postDelayed({ startSilentVadGate() }, 500L)
                     }
@@ -946,77 +945,13 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
         return false
     }
 
-    fun speakOut(text: String, onDone: () -> Unit) {
+    fun speakOut(displayText: String, spokenText: String = displayText, onDone: () -> Unit) {
         isSpeaking = true
         stopSilentVadGate()
         cleanupRecognizer()
-
-        val prefs = getSharedPreferences("MyAIPrefs", Context.MODE_PRIVATE)
-        val elevenKey = prefs.getString("eleven_key", "") ?: ""
-        val selectedVoiceId = VoiceConfig.getSelectedVoiceId(this)
-
-        if (elevenKey.isEmpty()) {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pari_tts")
-            handler.postDelayed({ isSpeaking = false; onDone() }, 2200L)
-            return
+        PariVoicePlayer.speak(this, displayText, spokenText) {
+            isSpeaking = false
+            onDone()
         }
-
-        val json = JSONObject().apply {
-            put("text", text)
-            put("model_id", "eleven_flash_v2_5")
-            put("voice_settings", JSONObject().apply {
-                put("stability", 0.30)
-                put("similarity_boost", 0.82)
-                put("style", 0.72)
-                put("use_speaker_boost", true)
-            })
-        }
-
-        val body = json.toString().toRequestBody("application/json".toMediaType())
-        val request = Request.Builder()
-            .url("https://api.elevenlabs.io/v1/text-to-speech/$selectedVoiceId")
-            .addHeader("xi-api-key", elevenKey)
-            .addHeader("Accept", "audio/mpeg")
-            .post(body)
-            .build()
-
-        httpClient.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                handler.post {
-                    tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pari_tts")
-                    isSpeaking = false
-                    onDone()
-                }
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                if (!response.isSuccessful) {
-                    handler.post {
-                        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pari_tts")
-                        isSpeaking = false
-                        onDone()
-                    }
-                    return
-                }
-                val audioBytes = response.body?.bytes()
-                if (audioBytes != null) {
-                    try {
-                        val tempFile = File(cacheDir, "pari_voice.mp3")
-                        FileOutputStream(tempFile).use { it.write(audioBytes) }
-                        handler.post {
-                            mediaPlayer?.release()
-                            mediaPlayer = MediaPlayer().apply {
-                                setDataSource(tempFile.absolutePath)
-                                setOnCompletionListener { isSpeaking = false; onDone() }
-                                prepare()
-                                start()
-                            }
-                        }
-                    } catch (e: Exception) {
-                        handler.post { isSpeaking = false; onDone() }
-                    }
-                }
-            }
-        })
     }
 }
