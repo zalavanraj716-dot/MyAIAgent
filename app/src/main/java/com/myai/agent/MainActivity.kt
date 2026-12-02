@@ -5,6 +5,9 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -16,6 +19,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
+import android.view.View
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -29,17 +33,25 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
     private val VOICE_ID = "RDWdsTU6N02BFftbIEAp"
 
-    private lateinit var chatHistory: TextView
+    private lateinit var chatContainer: LinearLayout
     private lateinit var scrollView: ScrollView
     private lateinit var inputBox: EditText
-    private lateinit var btnWakeWord: Button
-    private lateinit var statusText: TextView
+    private lateinit var btnPerm: TextView
+    private lateinit var btnApiKey: TextView
+    private lateinit var btnWakeWord: TextView
+    private lateinit var btnMic: TextView
+    private lateinit var statusPill: TextView
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
@@ -47,107 +59,296 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private var isWakeWordActive = false
     private var isListeningForCommand = false
+    private var isMicCurrentlyListening = false
     private val handler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "Pari AI"
+        supportActionBar?.hide()
+        window.statusBarColor = Color.parseColor("#0B0F1A")
+        window.navigationBarColor = Color.parseColor("#0B0F1A")
 
         tts = TextToSpeech(this, this)
         checkAudioPermission()
 
+        // Main Root with Premium Dark Gradient
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(30, 40, 30, 30)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#0B0F1A"), Color.parseColor("#131B2E"))
+            )
+            setPadding(dp(14), dp(14), dp(14), dp(12))
         }
 
-        val topBar = LinearLayout(this).apply {
+        // 1. Premium Header
+        val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(12))
         }
 
-        val btnPerm = Button(this).apply {
-            text = "Access"
+        val titleBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
 
-        val btnApiKey = Button(this).apply {
-            text = "API Keys"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { showApiKeyDialog() }
+        val appTitle = TextView(this).apply {
+            text = "✨ Pari AI"
+            textSize = 22f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
         }
 
-        btnWakeWord = Button(this).apply {
-            text = "Hi Pari: OFF"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f)
-            setOnClickListener { toggleWakeWordMode() }
+        val appSub = TextView(this).apply {
+            text = "Personal Gujarati Voice Agent"
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
         }
 
-        topBar.addView(btnPerm)
-        topBar.addView(btnApiKey)
-        topBar.addView(btnWakeWord)
+        titleBox.addView(appTitle)
+        titleBox.addView(appSub)
 
-        statusText = TextView(this).apply {
-            text = "Status: Ready (Gujarati Voice + Full Control)"
-            textSize = 13f
-            setPadding(10, 10, 10, 10)
+        statusPill = TextView(this).apply {
+            text = "● Ready"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#38BDF8"))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = makePill("#1E293B", "#38BDF8", 20f)
         }
 
+        header.addView(titleBox)
+        header.addView(statusPill)
+
+        // 2. Live ON/OFF Control Bar
+        val controlBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(12))
+        }
+
+        btnPerm = makeStatusButton("🔴 Access: OFF") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+
+        btnApiKey = makeStatusButton("🔴 Keys: OFF") {
+            showApiKeyDialog()
+        }
+
+        btnWakeWord = makeStatusButton("⚪ Hi Pari: OFF") {
+            toggleWakeWordMode()
+        }
+
+        controlBar.addView(btnPerm, makeWeightParams(1f, dp(4)))
+        controlBar.addView(btnApiKey, makeWeightParams(1f, dp(4)))
+        controlBar.addView(btnWakeWord, makeWeightParams(1.2f, 0))
+
+        // 3. Chat Bubbles Area
         scrollView = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             )
+            isVerticalScrollBarEnabled = false
         }
 
-        chatHistory = TextView(this).apply {
-            text = "✨ Pari AI Ready!\n• 'Access' par click karine Pari AI service ON karo.\n• 'Hi Pari: ON' karine Gujarati ma command aapo!\nExample: 'Hi Pari, YouTube khol', 'WhatsApp khol', 'Niche scroll kar'.\n\n"
-            textSize = 15f
-            setPadding(10, 20, 10, 20)
+        chatContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(8), dp(4), dp(8))
         }
-        scrollView.addView(chatHistory)
+        scrollView.addView(chatContainer)
 
+        // 4. Floating Premium Bottom Input Bar
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(8), dp(6))
+            background = makePill("#1A233A", "#334155", 28f)
         }
 
         inputBox = EditText(this).apply {
             hint = "Pari ne Gujarati ma kaho..."
+            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            background = null
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val btnMic = Button(this).apply {
+        btnMic = TextView(this).apply {
             text = "🎤"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = makePill("#3B0764", "#A855F7", 24f)
             setOnClickListener {
                 isListeningForCommand = true
                 startListening()
             }
         }
 
-        val btnSend = Button(this).apply {
-            text = "Send"
+        val btnSend = TextView(this).apply {
+            text = "➤"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = makePill("#2563EB", "#60A5FA", 24f)
             setOnClickListener {
                 val msg = inputBox.text.toString().trim()
                 if (msg.isNotEmpty()) {
                     inputBox.text.clear()
-                    appendChat("You: $msg\n")
+                    addBubble(msg, isUser = true)
                     askGroqAI(msg)
                 }
             }
         }
 
+        val micParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(6) }
+
         bottomBar.addView(inputBox)
-        bottomBar.addView(btnMic)
+        bottomBar.addView(btnMic, micParams)
         bottomBar.addView(btnSend)
 
-        root.addView(topBar)
-        root.addView(statusText)
+        root.addView(header)
+        root.addView(controlBar)
         root.addView(scrollView)
         root.addView(bottomBar)
         setContentView(root)
 
+        addBubble("નમસ્તે! હું પરી છું. ઉપરના બટનથી Access અને Keys ચેક કરી લો, પછી મને કઈ પણ કહો!", isUser = false)
         initSpeechRecognizer()
+        refreshAllStatuses()
     }
+
+    override fun onResume() {
+        super.onResume()
+        refreshAllStatuses()
+    }
+
+    private fun refreshAllStatuses() {
+        // 1. Accessibility Status
+        val isAccessOn = AIControlService.instance != null
+        if (isAccessOn) {
+            btnPerm.text = "🟢 Access: ON"
+            btnPerm.setTextColor(Color.parseColor("#4ADE80"))
+            btnPerm.background = makePill("#052E16", "#22C55E", 16f)
+        } else {
+            btnPerm.text = "🔴 Access: OFF"
+            btnPerm.setTextColor(Color.parseColor("#F87171"))
+            btnPerm.background = makePill("#450A0A", "#EF4444", 16f)
+        }
+
+        // 2. API Keys Status
+        val prefs = getSharedPreferences("MyAIPrefs", Context.MODE_PRIVATE)
+        val hasGroq = !prefs.getString("groq_key", "").isNullOrEmpty()
+        val hasEleven = !prefs.getString("eleven_key", "").isNullOrEmpty()
+        when {
+            hasGroq && hasEleven -> {
+                btnApiKey.text = "🟢 Keys: ON"
+                btnApiKey.setTextColor(Color.parseColor("#4ADE80"))
+                btnApiKey.background = makePill("#052E16", "#22C55E", 16f)
+            }
+            hasGroq -> {
+                btnApiKey.text = "🟡 Groq Only"
+                btnApiKey.setTextColor(Color.parseColor("#FACC15"))
+                btnApiKey.background = makePill("#422006", "#EAB308", 16f)
+            }
+            else -> {
+                btnApiKey.text = "🔴 Keys: OFF"
+                btnApiKey.setTextColor(Color.parseColor("#F87171"))
+                btnApiKey.background = makePill("#450A0A", "#EF4444", 16f)
+            }
+        }
+
+        // 3. Wake Word Status
+        if (isWakeWordActive) {
+            btnWakeWord.text = "🟢 Hi Pari: ON"
+            btnWakeWord.setTextColor(Color.parseColor("#4ADE80"))
+            btnWakeWord.background = makePill("#052E16", "#22C55E", 16f)
+        } else {
+            btnWakeWord.text = "⚪ Hi Pari: OFF"
+            btnWakeWord.setTextColor(Color.parseColor("#CBD5E1"))
+            btnWakeWord.background = makePill("#1E293B", "#475569", 16f)
+        }
+
+        // 4. Mic Button Status
+        if (isMicCurrentlyListening) {
+            btnMic.text = "🔴"
+            btnMic.background = makePill("#7F1D1D", "#EF4444", 24f)
+        } else {
+            btnMic.text = "🎤"
+            btnMic.background = makePill("#3B0764", "#A855F7", 24f)
+        }
+    }
+
+    private fun setStatus(text: String, colorHex: String) {
+        runOnUiThread {
+            statusPill.text = "● $text"
+            statusPill.setTextColor(Color.parseColor(colorHex))
+            statusPill.background = makePill("#1E293B", colorHex, 20f)
+        }
+    }
+
+    private fun addBubble(message: String, isUser: Boolean, isAction: Boolean = false) {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = when {
+                isAction -> Gravity.CENTER
+                isUser -> Gravity.END
+                else -> Gravity.START
+            }
+            setPadding(0, dp(4), 0, dp(4))
+        }
+
+        val bubble = TextView(this).apply {
+            text = message
+            textSize = if (isAction) 12f else 15f
+            setTextColor(if (isAction) Color.parseColor("#38BDF8") else Color.WHITE)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            maxWidth = (resources.displayMetrics.widthPixels * 0.78).toInt()
+            background = when {
+                isAction -> makePill("#0F172A", "#0284C7", 14f)
+                isUser -> makePill("#2563EB", "#60A5FA", 18f)
+                else -> makePill("#1E293B", "#334155", 18f)
+            }
+        }
+
+        wrapper.addView(bubble)
+        chatContainer.addView(wrapper)
+        scrollView.post { scrollView.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun makeStatusButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makePill(bgHex: String, borderHex: String, radiusDp: Float): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp.toInt()).toFloat()
+            setColor(Color.parseColor(bgHex))
+            setStroke(dp(1), Color.parseColor(borderHex))
+        }
+    }
+
+    private fun makeWeightParams(weight: Float, rightMargin: Int): LinearLayout.LayoutParams {
+        return LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight).apply {
+            marginEnd = rightMargin
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun checkAudioPermission() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
@@ -166,29 +367,38 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
         speechRecognizer?.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                statusText.text = if (isListeningForCommand) "🎤 Pari sambhale che... Bolo!" else "👂 'Hi Pari' mate listening..."
+                isMicCurrentlyListening = true
+                refreshAllStatuses()
+                setStatus(if (isListeningForCommand) "Listening..." else "Hi Pari Ready", "#4ADE80")
             }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() {
+                isMicCurrentlyListening = false
+                refreshAllStatuses()
+            }
 
             override fun onError(error: Int) {
+                isMicCurrentlyListening = false
+                refreshAllStatuses()
                 if (isWakeWordActive) {
-                    handler.postDelayed({ startListening() }, 800)
+                    handler.postDelayed({ startListening() }, 600)
                 } else {
-                    statusText.text = "Status: Ready"
+                    setStatus("Ready", "#38BDF8")
                 }
             }
 
             override fun onResults(results: Bundle?) {
+                isMicCurrentlyListening = false
+                refreshAllStatuses()
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val spoken = matches?.firstOrNull()?.trim() ?: ""
 
                 if (spoken.isNotEmpty()) {
                     handleVoiceInput(spoken)
                 } else if (isWakeWordActive) {
-                    handler.postDelayed({ startListening() }, 500)
+                    handler.postDelayed({ startListening() }, 400)
                 }
             }
 
@@ -199,14 +409,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private fun toggleWakeWordMode() {
         isWakeWordActive = !isWakeWordActive
+        refreshAllStatuses()
         if (isWakeWordActive) {
-            btnWakeWord.text = "Hi Pari: ON"
             isListeningForCommand = false
             startListening()
         } else {
-            btnWakeWord.text = "Hi Pari: OFF"
             speechRecognizer?.stopListening()
-            statusText.text = "Status: Wake Word OFF"
+            isMicCurrentlyListening = false
+            refreshAllStatuses()
+            setStatus("Ready", "#38BDF8")
         }
     }
 
@@ -220,7 +431,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             try {
                 speechRecognizer?.startListening(intent)
             } catch (e: Exception) {
-                statusText.text = "Mic Error: ${e.message}"
+                setStatus("Mic Error", "#F87171")
             }
         }
     }
@@ -230,7 +441,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         if (isListeningForCommand) {
             isListeningForCommand = false
-            appendChat("You (Voice): $spoken\n")
+            addBubble("🎤 $spoken", isUser = true)
             askGroqAI(spoken)
             return
         }
@@ -240,18 +451,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 .replace(Regex("(?i)(hi|hey|hello)?\\s*(pari|પરી)"), "")
                 .trim()
             if (commandAfterWake.length > 2) {
-                appendChat("You (Voice): $spoken\n")
+                addBubble("🎤 $spoken", isUser = true)
                 askGroqAI(commandAfterWake)
             } else {
                 val greet = "હા બોલો ને, હું સાંભળું છું!"
-                appendChat("Pari: $greet\n")
+                addBubble(greet, isUser = false)
                 speakWithPariVoice(greet) {
                     isListeningForCommand = true
                     startListening()
                 }
             }
         } else if (isWakeWordActive) {
-            handler.postDelayed({ startListening() }, 500)
+            handler.postDelayed({ startListening() }, 400)
         }
     }
 
@@ -259,7 +470,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val prefs = getSharedPreferences("MyAIPrefs", Context.MODE_PRIVATE)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 20, 40, 10)
+            setPadding(dp(20), dp(14), dp(20), dp(8))
         }
 
         val groqInput = EditText(this).apply {
@@ -272,20 +483,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setText(prefs.getString("eleven_key", ""))
         }
 
-        layout.addView(TextView(this).apply { text = "Groq API Key (AI Brain):" })
+        layout.addView(TextView(this).apply { text = "Groq API Key (Fast AI Brain):" })
         layout.addView(groqInput)
         layout.addView(TextView(this).apply { text = "\nElevenLabs API Key (Pari Voice):" })
         layout.addView(elevenInput)
 
         AlertDialog.Builder(this)
-            .setTitle("API Keys Save Karo")
+            .setTitle("🔑 API Keys Settings")
             .setView(layout)
             .setPositiveButton("Save") { _, _ ->
                 prefs.edit()
                     .putString("groq_key", groqInput.text.toString().trim())
                     .putString("eleven_key", elevenInput.text.toString().trim())
                     .apply()
-                Toast.makeText(this, "Keys Saved!", Toast.LENGTH_SHORT).show()
+                refreshAllStatuses()
+                Toast.makeText(this, "API Keys Saved!", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -296,36 +508,23 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val apiKey = prefs.getString("groq_key", "") ?: ""
 
         if (apiKey.isEmpty()) {
-            appendChat("Pari: ⚠️ Pehla 'API Keys' ma Groq API key nakho.\n\n")
+            addBubble("⚠️ Pehla upar 'Keys' par click karine Groq API Key save karo.", isUser = false)
             return
         }
 
-        statusText.text = "✨ Pari vichare che..."
+        setStatus("Thinking...", "#FACC15")
 
         val systemPrompt = """
             Your name is Pari. You are a real, warm, sweet, expressive Gujarati girl acting as the user's personal Android AI assistant.
-            ALWAYS reply in natural, conversational Gujarati script (ગુજરાતી) with genuine girl emotions and hav-bhav (like 'હા ચોક્કસ!', 'અરે વાહ!', 'થઈ ગયું!'). Never use emojis or markdown.
-            You MUST return ONLY a valid JSON object with these 3 keys:
-            {"reply": "short spoken Gujarati reply", "action": "ACTION_NAME", "target": "value"}
-
-            Available ACTION_NAME values:
-            - NONE (normal chat)
-            - OPEN_APP (target: app name like WhatsApp, YouTube, Instagram, Chrome, Settings, Camera)
-            - CLICK (target: exact button text on screen to click)
-            - TYPE (target: text to type in active box)
-            - SCROLL_DOWN (target: "")
-            - SCROLL_UP (target: "")
-            - BACK (target: "")
-            - HOME (target: "")
-            - RECENTS (target: "")
-            - NOTIFICATIONS (target: "")
-            - SEARCH_YOUTUBE (target: search query)
-            - SEARCH_GOOGLE (target: search query)
-            - CALL (target: phone number)
+            ALWAYS reply in natural, short Gujarati script (ગુજરાતી) with genuine girl emotions (like 'હા ચોક્કસ!', 'અરે વાહ!', 'થઈ ગયું!'). Max 1-2 short sentences. No emojis or markdown.
+            Return ONLY valid JSON: {"reply": "short Gujarati reply", "action": "ACTION_NAME", "target": "value"}
+            Actions: NONE, OPEN_APP, CLICK, TYPE, SCROLL_DOWN, SCROLL_UP, BACK, HOME, RECENTS, NOTIFICATIONS, SEARCH_YOUTUBE, SEARCH_GOOGLE, CALL.
         """.trimIndent()
 
         val json = JSONObject().apply {
-            put("model", "openai/gpt-oss-120b")
+            put("model", "llama-3.1-8b-instant")
+            put("max_tokens", 120)
+            put("temperature", 0.7)
             put("response_format", JSONObject().put("type", "json_object"))
             put("messages", JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -343,7 +542,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         client.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 runOnUiThread {
-                    appendChat("Pari Error: ${e.message}\n\n")
+                    setStatus("Error", "#F87171")
+                    addBubble("Network Error: ${e.message}", isUser = false)
                     if (isWakeWordActive) startListening()
                 }
             }
@@ -363,19 +563,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         val action = aiJson.optString("action", "NONE")
                         val target = aiJson.optString("target", "")
 
-                        appendChat("Pari: $reply\n")
+                        addBubble(reply, isUser = false)
                         if (action != "NONE") {
-                            appendChat("⚡ Action: $action ($target)\n\n")
+                            addBubble("⚡ Action: $action ($target)", isUser = false, isAction = true)
                             executePhoneAction(action, target)
-                        } else {
-                            appendChat("\n")
                         }
 
                         speakWithPariVoice(reply) {
+                            setStatus("Ready", "#38BDF8")
                             if (isWakeWordActive) startListening()
                         }
                     } catch (e: Exception) {
-                        appendChat("Pari Error: $resText\n\n")
+                        setStatus("Error", "#F87171")
+                        addBubble("AI Error: $resText", isUser = false)
                         if (isWakeWordActive) startListening()
                     }
                 }
@@ -389,7 +589,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "OPEN_APP" -> openAppByName(target)
             "CLICK" -> {
                 if (service == null) {
-                    Toast.makeText(this, "Pehla Accessibility ON karo!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Pehla Access ON karo!", Toast.LENGTH_SHORT).show()
                 } else {
                     service.clickByText(target) { msg, onConfirm ->
                         runOnUiThread { showSafetyDialog(msg, onConfirm) }
@@ -401,16 +601,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             "SCROLL_UP" -> service?.scrollScreen("UP")
             "BACK", "HOME", "RECENTS", "NOTIFICATIONS" -> service?.performGlobal(action.uppercase())
             "SEARCH_YOUTUBE" -> {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(target)}"))
-                startActivity(intent)
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(target)}")))
             }
             "SEARCH_GOOGLE" -> {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(target)}"))
-                startActivity(intent)
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(target)}")))
             }
             "CALL" -> {
-                val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$target"))
-                startActivity(intent)
+                startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$target")))
             }
         }
     }
@@ -455,18 +652,18 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         if (elevenKey.isEmpty()) {
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pari_tts")
-            handler.postDelayed({ onDone() }, 2500)
+            handler.postDelayed({ onDone() }, 2000)
             return
         }
 
-        statusText.text = "🔊 Pari bole che..."
+        setStatus("Speaking...", "#A855F7")
         val json = JSONObject().apply {
             put("text", text)
-            put("model_id", "eleven_multilingual_v2")
+            put("model_id", "eleven_flash_v2_5")
             put("voice_settings", JSONObject().apply {
-                put("stability", 0.30)
+                put("stability", 0.32)
                 put("similarity_boost", 0.80)
-                put("style", 0.75)
+                put("style", 0.70)
                 put("use_speaker_boost", true)
             })
         }
@@ -504,10 +701,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             mediaPlayer?.release()
                             mediaPlayer = MediaPlayer().apply {
                                 setDataSource(tempFile.absolutePath)
-                                setOnCompletionListener {
-                                    statusText.text = "Status: Ready"
-                                    onDone()
-                                }
+                                setOnCompletionListener { onDone() }
                                 prepare()
                                 start()
                             }
@@ -518,11 +712,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
             }
         })
-    }
-
-    private fun appendChat(text: String) {
-        chatHistory.append(text)
-        scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 
     override fun onDestroy() {
