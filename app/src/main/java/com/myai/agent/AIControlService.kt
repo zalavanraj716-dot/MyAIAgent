@@ -234,7 +234,7 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                     var loudHits = 0
 
                     while (vadRunning && isWakeWordEnabled && !isSpeaking && !isListeningForCommand) {
-                        val read = recorder.read(buffer, 0, buffer.size)
+                        val read = recorder?.read(buffer, 0, buffer.size) ?: 0
                         if (read > 0) {
                             var sumSq = 0.0
                             for (i in 0 until read) {
@@ -246,7 +246,7 @@ class AIControlService : AccessibilityService(), TextToSpeech.OnInitListener {
                                 loudHits++
                                 if (loudHits >= 2) {
                                     vadRunning = false
-                                    try { recorder.stop(); recorder.release() } catch (_: Exception) {}
+                                    try { recorder?.stop(); recorder?.release() } catch (_: Exception) {}
                                     recorder = null
                                     handler.post { startSpeechSilently() }
                                     break
