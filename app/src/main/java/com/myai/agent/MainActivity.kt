@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -38,8 +39,8 @@ import java.util.concurrent.TimeUnit
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val VOICE_ID = "RDWdsTU6N02BFftbIEAp"
@@ -48,6 +49,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var scrollView: ScrollView
     private lateinit var inputBox: EditText
     private lateinit var btnPerm: TextView
+    private lateinit var btnOverlay: TextView
     private lateinit var btnApiKey: TextView
     private lateinit var btnWakeWord: TextView
     private lateinit var btnMic: TextView
@@ -72,20 +74,28 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tts = TextToSpeech(this, this)
         checkAudioPermission()
 
+        AIControlService.onFloatingMicClick = {
+            runOnUiThread {
+                Toast.makeText(this, "🎤 Pari sambhale che...", Toast.LENGTH_SHORT).show()
+                isListeningForCommand = true
+                startListening()
+            }
+        }
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(Color.parseColor("#0B0F1A"), Color.parseColor("#131B2E"))
             )
-            setPadding(dp(14), dp(14), dp(14), dp(12))
+            setPadding(dp(12), dp(14), dp(12), dp(12))
         }
 
         // Header
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(12))
+            setPadding(dp(4), dp(4), dp(4), dp(10))
         }
 
         val titleBox = LinearLayout(this).apply {
@@ -101,7 +111,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         val appSub = TextView(this).apply {
-            text = "Multi-Brain Gujarati Voice Agent"
+            text = "Fast Multi-Step Gujarati Agent"
             textSize = 12f
             setTextColor(Color.parseColor("#94A3B8"))
         }
@@ -121,27 +131,37 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         header.addView(titleBox)
         header.addView(statusPill)
 
-        // Control Bar
+        // Control Bar (4 Live Status Pills)
         val controlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(12))
+            setPadding(0, 0, 0, dp(10))
         }
 
-        btnPerm = makeStatusButton("🔴 Access: OFF") {
+        btnPerm = makeStatusButton("🔴 Access") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
 
-        btnApiKey = makeStatusButton("🔴 Brains: 0/4") {
+        btnOverlay = makeStatusButton("🔴 Float") {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            } else {
+                AIControlService.instance?.showFloatingOverlay()
+                refreshAllStatuses()
+            }
+        }
+
+        btnApiKey = makeStatusButton("🔴 Brains") {
             showApiKeyDialog()
         }
 
-        btnWakeWord = makeStatusButton("⚪ Hi Pari: OFF") {
+        btnWakeWord = makeStatusButton("⚪ Hi Pari") {
             toggleWakeWordMode()
         }
 
         controlBar.addView(btnPerm, makeWeightParams(1f, dp(4)))
-        controlBar.addView(btnApiKey, makeWeightParams(1.1f, dp(4)))
+        controlBar.addView(btnOverlay, makeWeightParams(1f, dp(4)))
+        controlBar.addView(btnApiKey, makeWeightParams(1f, dp(4)))
         controlBar.addView(btnWakeWord, makeWeightParams(1.1f, 0))
 
         // Chat Area
@@ -167,10 +187,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         inputBox = EditText(this).apply {
-            hint = "Pari ne Gujarati ma kaho..."
+            hint = "Pari ne kaho: 'Instagram ma jaine reel scroll kar'"
             setHintTextColor(Color.parseColor("#64748B"))
             setTextColor(Color.WHITE)
-            textSize = 15f
+            textSize = 14f
             background = null
             setPadding(dp(8), dp(8), dp(8), dp(8))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -200,7 +220,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 if (msg.isNotEmpty()) {
                     inputBox.text.clear()
                     addBubble(msg, isUser = true)
-                    askMultiBrainAI(msg)
+                    processCommand(msg)
                 }
             }
         }
@@ -219,27 +239,27 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         root.addView(bottomBar)
         setContentView(root)
 
-        addBubble("નમસ્તે! હું પરી છું. 'Brains' બટન પર ક્લિક કરીને Groq, Gemini, OpenRouter અને ElevenLabs ની કી સેવ કરો, પછી જુઓ મારા અસલી હાવભાવ!", isUser = false)
+        addBubble("નમસ્તે! ઉપર 'Access' અને 'Float' બંને ON કરી દો. પછી મને કહો: 'Instagram માં જઈને રીલ સ્ક્રોલ કર' — હું તરત કરી બતાવીશ!", isUser = false)
         initSpeechRecognizer()
         refreshAllStatuses()
     }
 
     override fun onResume() {
         super.onResume()
+        AIControlService.instance?.showFloatingOverlay()
         refreshAllStatuses()
     }
 
     private fun refreshAllStatuses() {
         val isAccessOn = AIControlService.instance != null
-        if (isAccessOn) {
-            btnPerm.text = "🟢 Access: ON"
-            btnPerm.setTextColor(Color.parseColor("#4ADE80"))
-            btnPerm.background = makePill("#052E16", "#22C55E", 16f)
-        } else {
-            btnPerm.text = "🔴 Access: OFF"
-            btnPerm.setTextColor(Color.parseColor("#F87171"))
-            btnPerm.background = makePill("#450A0A", "#EF4444", 16f)
-        }
+        btnPerm.text = if (isAccessOn) "🟢 Access" else "🔴 Access"
+        btnPerm.setTextColor(Color.parseColor(if (isAccessOn) "#4ADE80" else "#F87171"))
+        btnPerm.background = makePill(if (isAccessOn) "#052E16" else "#450A0A", if (isAccessOn) "#22C55E" else "#EF4444", 16f)
+
+        val isOverlayOn = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+        btnOverlay.text = if (isOverlayOn) "🟢 Float" else "🔴 Float"
+        btnOverlay.setTextColor(Color.parseColor(if (isOverlayOn) "#4ADE80" else "#F87171"))
+        btnOverlay.background = makePill(if (isOverlayOn) "#052E16" else "#450A0A", if (isOverlayOn) "#22C55E" else "#EF4444", 16f)
 
         val prefs = getSharedPreferences("MyAIPrefs", Context.MODE_PRIVATE)
         var count = 0
@@ -248,41 +268,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (!prefs.getString("openrouter_key", "").isNullOrEmpty()) count++
         if (!prefs.getString("eleven_key", "").isNullOrEmpty()) count++
 
-        when {
-            count >= 2 -> {
-                btnApiKey.text = "🟢 Brains: $count/4"
-                btnApiKey.setTextColor(Color.parseColor("#4ADE80"))
-                btnApiKey.background = makePill("#052E16", "#22C55E", 16f)
-            }
-            count == 1 -> {
-                btnApiKey.text = "🟡 Brains: 1/4"
-                btnApiKey.setTextColor(Color.parseColor("#FACC15"))
-                btnApiKey.background = makePill("#422006", "#EAB308", 16f)
-            }
-            else -> {
-                btnApiKey.text = "🔴 Brains: 0/4"
-                btnApiKey.setTextColor(Color.parseColor("#F87171"))
-                btnApiKey.background = makePill("#450A0A", "#EF4444", 16f)
-            }
-        }
+        btnApiKey.text = if (count >= 2) "🟢 $count/4" else if (count == 1) "🟡 1/4" else "🔴 0/4"
+        btnApiKey.setTextColor(Color.parseColor(if (count >= 2) "#4ADE80" else if (count == 1) "#FACC15" else "#F87171"))
+        btnApiKey.background = makePill(
+            if (count >= 2) "#052E16" else if (count == 1) "#422006" else "#450A0A",
+            if (count >= 2) "#22C55E" else if (count == 1) "#EAB308" else "#EF4444",
+            16f
+        )
 
-        if (isWakeWordActive) {
-            btnWakeWord.text = "🟢 Hi Pari: ON"
-            btnWakeWord.setTextColor(Color.parseColor("#4ADE80"))
-            btnWakeWord.background = makePill("#052E16", "#22C55E", 16f)
-        } else {
-            btnWakeWord.text = "⚪ Hi Pari: OFF"
-            btnWakeWord.setTextColor(Color.parseColor("#CBD5E1"))
-            btnWakeWord.background = makePill("#1E293B", "#475569", 16f)
-        }
+        btnWakeWord.text = if (isWakeWordActive) "🟢 Pari ON" else "⚪ Pari OFF"
+        btnWakeWord.setTextColor(Color.parseColor(if (isWakeWordActive) "#4ADE80" else "#CBD5E1"))
+        btnWakeWord.background = makePill(if (isWakeWordActive) "#052E16" else "#1E293B", if (isWakeWordActive) "#22C55E" else "#475569", 16f)
 
-        if (isMicCurrentlyListening) {
-            btnMic.text = "🔴"
-            btnMic.background = makePill("#7F1D1D", "#EF4444", 24f)
-        } else {
-            btnMic.text = "🎤"
-            btnMic.background = makePill("#3B0764", "#A855F7", 24f)
-        }
+        btnMic.text = if (isMicCurrentlyListening) "🔴" else "🎤"
+        btnMic.background = makePill(if (isMicCurrentlyListening) "#7F1D1D" else "#3B0764", if (isMicCurrentlyListening) "#EF4444" else "#A855F7", 24f)
     }
 
     private fun setStatus(text: String, colorHex: String) {
@@ -325,10 +324,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun makeStatusButton(label: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label
-            textSize = 12f
+            textSize = 11f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(10), dp(8), dp(10))
+            setPadding(dp(6), dp(9), dp(6), dp(9))
             setOnClickListener { onClick() }
         }
     }
@@ -383,7 +382,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 isMicCurrentlyListening = false
                 refreshAllStatuses()
                 if (isWakeWordActive) {
-                    handler.postDelayed({ startListening() }, 600)
+                    handler.postDelayed({ startListening() }, 500)
                 } else {
                     setStatus("Ready", "#38BDF8")
                 }
@@ -442,7 +441,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (isListeningForCommand) {
             isListeningForCommand = false
             addBubble("🎤 $spoken", isUser = true)
-            askMultiBrainAI(spoken)
+            processCommand(spoken)
             return
         }
 
@@ -452,7 +451,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 .trim()
             if (commandAfterWake.length > 2) {
                 addBubble("🎤 $spoken", isUser = true)
-                askMultiBrainAI(commandAfterWake)
+                processCommand(commandAfterWake)
             } else {
                 val greet = "હા બોલો ને, હું સાંભળું છું!"
                 addBubble(greet, isUser = false)
@@ -466,6 +465,52 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun processCommand(userMessage: String) {
+        val lower = userMessage.lowercase()
+        val service = AIControlService.instance
+
+        // Instant 0ms trigger for Instagram + Reel Scroll
+        if ((lower.contains("instagram") || lower.contains("ઇન્સ્ટાગ્રામ")) &&
+            (lower.contains("reel") || lower.contains("રીલ") || lower.contains("scroll") || lower.contains("સ્ક્રોલ"))) {
+            val steps = JSONArray().apply {
+                put(JSONObject().put("action", "OPEN_APP").put("target", "Instagram"))
+                put(JSONObject().put("action", "WAIT").put("target", "2500"))
+                put(JSONObject().put("action", "CLICK").put("target", "Reels"))
+                put(JSONObject().put("action", "WAIT").put("target", "1500"))
+                if (lower.contains("auto") || lower.contains("ચાલુ") || lower.contains("બધી")) {
+                    put(JSONObject().put("action", "AUTO_SCROLL").put("target", ""))
+                } else {
+                    put(JSONObject().put("action", "SCROLL_DOWN").put("target", ""))
+                }
+            }
+            handleFinalAIResponse(userMessage, "હા ચોક્કસ! ઇન્સ્ટાગ્રામ ખોલીને રીલ્સ સ્ક્રોલ કરું છું.", steps, "Instant Action")
+            return
+        }
+
+        // Instant 0ms scroll/navigation when already inside an app
+        if (service != null) {
+            when {
+                lower == "scroll" || lower == "scroll down" || lower.contains("નીચે સ્ક્રોલ") || lower.contains("આગળ સ્ક્રોલ") -> {
+                    val steps = JSONArray().put(JSONObject().put("action", "SCROLL_DOWN").put("target", ""))
+                    handleFinalAIResponse(userMessage, "થઈ ગયું!", steps, "Instant")
+                    return
+                }
+                lower.contains("auto scroll") || lower.contains("ઓટો સ્ક્રોલ") -> {
+                    val steps = JSONArray().put(JSONObject().put("action", "AUTO_SCROLL").put("target", ""))
+                    handleFinalAIResponse(userMessage, "ઓટો સ્ક્રોલ ચાલુ કરી દીધું છે!", steps, "Instant")
+                    return
+                }
+                lower == "stop" || lower == "બસ" || lower.contains("રોક") -> {
+                    val steps = JSONArray().put(JSONObject().put("action", "STOP_SCROLL").put("target", ""))
+                    handleFinalAIResponse(userMessage, "સારું, રોકી દીધું!", steps, "Instant")
+                    return
+                }
+            }
+        }
+
+        askMultiBrainAI(userMessage)
+    }
+
     private fun showApiKeyDialog() {
         val prefs = getSharedPreferences("MyAIPrefs", Context.MODE_PRIVATE)
         val scroll = ScrollView(this)
@@ -475,11 +520,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         val geminiInput = EditText(this).apply {
-            hint = "AIza... (Best Gujarati Hav-Bhav)"
+            hint = "AIza... (Fastest + Best Gujarati Hav-Bhav)"
             setText(prefs.getString("gemini_key", ""))
         }
         val groqInput = EditText(this).apply {
-            hint = "gsk_... (Super Fast Action Brain)"
+            hint = "gsk_... (Fast Action Brain)"
             setText(prefs.getString("groq_key", ""))
         }
         val openRouterInput = EditText(this).apply {
@@ -491,13 +536,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setText(prefs.getString("eleven_key", ""))
         }
 
-        layout.addView(TextView(this).apply { text = "1. Google Gemini API Key (Hav-Bhav):" })
+        layout.addView(TextView(this).apply { text = "1. Google Gemini API Key (Fastest):" })
         layout.addView(geminiInput)
-        layout.addView(TextView(this).apply { text = "\n2. Groq API Key (Fast Actions):" })
+        layout.addView(TextView(this).apply { text = "\n2. Groq API Key:" })
         layout.addView(groqInput)
-        layout.addView(TextView(this).apply { text = "\n3. OpenRouter API Key (Auto Backup):" })
+        layout.addView(TextView(this).apply { text = "\n3. OpenRouter API Key:" })
         layout.addView(openRouterInput)
-        layout.addView(TextView(this).apply { text = "\n4. ElevenLabs API Key (Voice):" })
+        layout.addView(TextView(this).apply { text = "\n4. ElevenLabs API Key:" })
         layout.addView(elevenInput)
         scroll.addView(layout)
 
@@ -519,22 +564,26 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun getSystemPrompt(): String {
+        val visibleScreen = AIControlService.instance?.getScreenSummary() ?: ""
         return """
-            Your name is Pari. You are a real, warm, sweet, playful, expressive Gujarati girl acting as the user's personal Android AI companion.
-            ALWAYS reply in natural, lively Gujarati script (ગુજરાતી) with genuine girl emotions and hav-bhav (like 'અરે વાહ!', 'હા ચોક્કસ!', 'ઓહો, એમ વાત છે!', 'થઈ ગયું સમજો!').
-            Keep replies short (1-2 natural spoken sentences). NEVER use emojis or markdown.
-            Return ONLY valid JSON: {"reply": "short Gujarati reply", "action": "ACTION_NAME", "target": "value"}
-            Actions: NONE, OPEN_APP, CLICK, TYPE, SCROLL_DOWN, SCROLL_UP, BACK, HOME, RECENTS, NOTIFICATIONS, SEARCH_YOUTUBE, SEARCH_GOOGLE, CALL.
+            Your name is Pari. You are a real, warm, sweet, playful Gujarati girl acting as the user's personal Android AI assistant.
+            ALWAYS reply in natural, lively Gujarati script (ગુજરાતી) with genuine girl emotions (like 'અરે વાહ!', 'હા ચોક્કસ!', 'થઈ ગયું સમજો!'). Max 1-2 short sentences. No emojis or markdown.
+            Current visible screen elements: [$visibleScreen]
+            Return ONLY valid JSON:
+            {"reply": "short Gujarati reply", "steps": [{"action": "ACTION_NAME", "target": "value"}]}
+            Available ACTION_NAME: NONE, OPEN_APP, WAIT (ms like "2000"), CLICK, TYPE, SCROLL_DOWN, SCROLL_UP, AUTO_SCROLL, STOP_SCROLL, BACK, HOME, RECENTS, NOTIFICATIONS, SEARCH_YOUTUBE, SEARCH_GOOGLE, CALL.
+            Example for "Instagram ma jaine reel scroll kar":
+            {"reply": "હા ચોક્કસ, ઇન્સ્ટાગ્રામ ખોલીને રીલ સ્ક્રોલ કરું છું!", "steps": [{"action": "OPEN_APP", "target": "Instagram"}, {"action": "WAIT", "target": "2500"}, {"action": "CLICK", "target": "Reels"}, {"action": "WAIT", "target": "1500"}, {"action": "SCROLL_DOWN", "target": ""}]}
         """.trimIndent()
     }
 
     private fun buildHistoryContext(userMessage: String): String {
         if (chatMemory.isEmpty()) return userMessage
-        val sb = StringBuilder("Recent conversation:\n")
-        for ((u, a) in chatMemory.takeLast(4)) {
+        val sb = StringBuilder("Recent chat:\n")
+        for ((u, a) in chatMemory.takeLast(3)) {
             sb.append("User: $u\nPari: $a\n")
         }
-        sb.append("Current User message: $userMessage")
+        sb.append("User: $userMessage")
         return sb.toString()
     }
 
@@ -545,86 +594,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val openRouterKey = prefs.getString("openrouter_key", "") ?: ""
 
         if (geminiKey.isEmpty() && groqKey.isEmpty() && openRouterKey.isEmpty()) {
-            addBubble("⚠️ Pehla upar 'Brains' par click karine kam se kam ek API Key save karo.", isUser = false)
+            addBubble("⚠️ Pehla upar 'Brains' par click karine API Key save karo.", isUser = false)
             return
         }
 
-        val promptWithMemory = buildHistoryContext(userMessage)
+        val prompt = buildHistoryContext(userMessage)
+        setStatus("Fast Thinking...", "#FACC15")
 
-        // FUSION MODE: If both Gemini & Groq are set, mix both brains in parallel!
-        if (geminiKey.isNotEmpty() && groqKey.isNotEmpty()) {
-            setStatus("Mixing Brains...", "#A855F7")
-            var geminiJson: JSONObject? = null
-            var groqJson: JSONObject? = null
-            var completed = 0
-            val lock = Any()
-
-            fun onBranchDone() {
-                synchronized(lock) {
-                    completed++
-                    if (completed < 2) return
-                }
-                runOnUiThread {
-                    when {
-                        geminiJson != null && groqJson != null -> {
-                            val reply = geminiJson!!.optString("reply", groqJson!!.optString("reply", "હા બોલો ને!"))
-                            val groqAct = groqJson!!.optString("action", "NONE")
-                            val action = if (groqAct != "NONE") groqAct else geminiJson!!.optString("action", "NONE")
-                            val target = if (groqAct != "NONE") groqJson!!.optString("target", "") else geminiJson!!.optString("target", "")
-                            handleFinalAIResponse(userMessage, reply, action, target, "Fusion: Gemini + Groq")
-                        }
-                        geminiJson != null -> {
-                            handleFinalAIResponse(
-                                userMessage,
-                                geminiJson!!.optString("reply", "હા!"),
-                                geminiJson!!.optString("action", "NONE"),
-                                geminiJson!!.optString("target", ""),
-                                "Brain: Gemini"
-                            )
-                        }
-                        groqJson != null -> {
-                            handleFinalAIResponse(
-                                userMessage,
-                                groqJson!!.optString("reply", "હા!"),
-                                groqJson!!.optString("action", "NONE"),
-                                groqJson!!.optString("target", ""),
-                                "Brain: Groq"
-                            )
-                        }
-                        openRouterKey.isNotEmpty() -> {
-                            callOpenRouter(openRouterKey, promptWithMemory, { orJson ->
-                                runOnUiThread {
-                                    handleFinalAIResponse(
-                                        userMessage,
-                                        orJson.optString("reply", "હા!"),
-                                        orJson.optString("action", "NONE"),
-                                        orJson.optString("target", ""),
-                                        "Brain: OpenRouter"
-                                    )
-                                }
-                            }, { err ->
-                                runOnUiThread { showFinalError(err) }
-                            })
-                        }
-                        else -> showFinalError("Banne APIs fail thai gaya, keys check karo.")
-                    }
-                }
-            }
-
-            callGemini(geminiKey, promptWithMemory, { res ->
-                geminiJson = res
-                onBranchDone()
-            }, { onBranchDone() })
-
-            callGroq(groqKey, promptWithMemory, { res ->
-                groqJson = res
-                onBranchDone()
-            }, { onBranchDone() })
-            return
-        }
-
-        // AUTO-FALLBACK CHAIN: Gemini -> Groq -> OpenRouter
-        setStatus("Thinking...", "#FACC15")
         val chain = mutableListOf<Pair<String, String>>()
         if (geminiKey.isNotEmpty()) chain.add("Gemini" to geminiKey)
         if (groqKey.isNotEmpty()) chain.add("Groq" to groqKey)
@@ -632,19 +608,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         fun tryNext(index: Int, lastError: String) {
             if (index >= chain.size) {
-                runOnUiThread { showFinalError(lastError) }
+                runOnUiThread {
+                    setStatus("Error", "#F87171")
+                    addBubble("AI Error: $lastError", isUser = false)
+                    if (isWakeWordActive) startListening()
+                }
                 return
             }
             val (provider, key) = chain[index]
             val onSuccess: (JSONObject) -> Unit = { res ->
                 runOnUiThread {
-                    handleFinalAIResponse(
-                        userMessage,
-                        res.optString("reply", "હા બોલો ને!"),
-                        res.optString("action", "NONE"),
-                        res.optString("target", ""),
-                        "Brain: $provider"
-                    )
+                    val reply = res.optString("reply", "હા, હું કરું છું!")
+                    val steps = res.optJSONArray("steps") ?: JSONArray()
+                    handleFinalAIResponse(userMessage, reply, steps, provider)
                 }
             }
             val onError: (String) -> Unit = { err ->
@@ -652,31 +628,33 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
 
             when (provider) {
-                "Gemini" -> callGemini(key, promptWithMemory, onSuccess, onError)
-                "Groq" -> callGroq(key, promptWithMemory, onSuccess, onError)
-                "OpenRouter" -> callOpenRouter(key, promptWithMemory, onSuccess, onError)
+                "Gemini" -> callGemini(key, prompt, onSuccess, onError)
+                "Groq" -> callGroq(key, prompt, onSuccess, onError)
+                "OpenRouter" -> callOpenRouter(key, prompt, onSuccess, onError)
             }
         }
-
         tryNext(0, "Unknown Error")
     }
 
-    private fun handleFinalAIResponse(
-        userMsg: String,
-        reply: String,
-        action: String,
-        target: String,
-        sourceTag: String
-    ) {
+    private fun handleFinalAIResponse(userMsg: String, reply: String, steps: JSONArray, sourceTag: String) {
         chatMemory.add(userMsg to reply)
-        if (chatMemory.size > 8) chatMemory.removeAt(0)
+        if (chatMemory.size > 6) chatMemory.removeAt(0)
 
         addBubble(reply, isUser = false)
-        if (action != "NONE") {
-            addBubble("⚡ $sourceTag • $action ($target)", isUser = false, isAction = true)
-            executePhoneAction(action, target)
-        } else {
-            addBubble("🧠 $sourceTag", isUser = false, isAction = true)
+
+        val service = AIControlService.instance
+        if (steps.length() > 0) {
+            val firstAct = steps.optJSONObject(0)?.optString("action", "NONE") ?: "NONE"
+            if (firstAct != "NONE") {
+                addBubble("⚡ $sourceTag • ${steps.length()} step(s)", isUser = false, isAction = true)
+                if (service == null) {
+                    Toast.makeText(this, "⚠️ Pehla upar 'Access' ON karo!", Toast.LENGTH_LONG).show()
+                } else {
+                    service.executeStepSequence(steps) { msg, onConfirm ->
+                        runOnUiThread { showSafetyDialog(msg, onConfirm) }
+                    }
+                }
+            }
         }
 
         speakWithPariVoice(reply) {
@@ -685,19 +663,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun showFinalError(errorMsg: String) {
-        setStatus("Error", "#F87171")
-        addBubble("AI Error: $errorMsg", isUser = false)
-        if (isWakeWordActive) startListening()
-    }
-
     private fun extractJson(raw: String): JSONObject {
         val start = raw.indexOf('{')
         val end = raw.lastIndexOf('}')
         if (start != -1 && end != -1 && end > start) {
             return JSONObject(raw.substring(start, end + 1))
         }
-        return JSONObject().put("reply", raw.trim()).put("action", "NONE").put("target", "")
+        return JSONObject().put("reply", raw.trim()).put("steps", JSONArray())
     }
 
     private fun callGemini(apiKey: String, prompt: String, onSuccess: (JSONObject) -> Unit, onError: (String) -> Unit) {
@@ -706,8 +678,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
             put("generationConfig", JSONObject().apply {
                 put("responseMimeType", "application/json")
-                put("temperature", 0.8)
-                put("maxOutputTokens", 150)
+                put("temperature", 0.7)
+                put("maxOutputTokens", 200)
+                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
             })
         }
         val request = Request.Builder()
@@ -719,31 +692,21 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             override fun onFailure(call: Call, e: IOException) = onError(e.message ?: "Network error")
             override fun onResponse(call: Call, response: Response) {
                 val bodyStr = response.body?.string() ?: ""
-                if (!response.isSuccessful) {
-                    onError(bodyStr)
-                    return
-                }
+                if (!response.isSuccessful) { onError(bodyStr); return }
                 try {
-                    val text = JSONObject(bodyStr)
-                        .getJSONArray("candidates")
-                        .getJSONObject(0)
-                        .getJSONObject("content")
-                        .getJSONArray("parts")
-                        .getJSONObject(0)
-                        .getString("text")
+                    val text = JSONObject(bodyStr).getJSONArray("candidates").getJSONObject(0)
+                        .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
                     onSuccess(extractJson(text))
-                } catch (e: Exception) {
-                    onError(bodyStr)
-                }
+                } catch (e: Exception) { onError(bodyStr) }
             }
         })
     }
 
     private fun callGroq(apiKey: String, prompt: String, onSuccess: (JSONObject) -> Unit, onError: (String) -> Unit) {
         val json = JSONObject().apply {
-            put("model", "openai/gpt-oss-120b")
-            put("max_tokens", 800)
-            put("temperature", 0.75)
+            put("model", "openai/gpt-oss-20b")
+            put("max_tokens", 300)
+            put("temperature", 0.7)
             put("reasoning_effort", "low")
             put("messages", JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", getSystemPrompt()))
@@ -760,20 +723,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             override fun onFailure(call: Call, e: IOException) = onError(e.message ?: "Network error")
             override fun onResponse(call: Call, response: Response) {
                 val bodyStr = response.body?.string() ?: ""
-                if (!response.isSuccessful) {
-                    onError(bodyStr)
-                    return
-                }
+                if (!response.isSuccessful) { onError(bodyStr); return }
                 try {
-                    val text = JSONObject(bodyStr)
-                        .getJSONArray("choices")
-                        .getJSONObject(0)
-                        .getJSONObject("message")
-                        .getString("content")
+                    val text = JSONObject(bodyStr).getJSONArray("choices").getJSONObject(0)
+                        .getJSONObject("message").getString("content")
                     onSuccess(extractJson(text))
-                } catch (e: Exception) {
-                    onError(bodyStr)
-                }
+                } catch (e: Exception) { onError(bodyStr) }
             }
         })
     }
@@ -781,7 +736,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun callOpenRouter(apiKey: String, prompt: String, onSuccess: (JSONObject) -> Unit, onError: (String) -> Unit) {
         val json = JSONObject().apply {
             put("model", "openrouter/free")
-            put("max_tokens", 130)
+            put("max_tokens", 200)
             put("messages", JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", getSystemPrompt()))
                 put(JSONObject().put("role", "user").put("content", prompt))
@@ -797,72 +752,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             override fun onFailure(call: Call, e: IOException) = onError(e.message ?: "Network error")
             override fun onResponse(call: Call, response: Response) {
                 val bodyStr = response.body?.string() ?: ""
-                if (!response.isSuccessful) {
-                    onError(bodyStr)
-                    return
-                }
+                if (!response.isSuccessful) { onError(bodyStr); return }
                 try {
-                    val text = JSONObject(bodyStr)
-                        .getJSONArray("choices")
-                        .getJSONObject(0)
-                        .getJSONObject("message")
-                        .getString("content")
+                    val text = JSONObject(bodyStr).getJSONArray("choices").getJSONObject(0)
+                        .getJSONObject("message").getString("content")
                     onSuccess(extractJson(text))
-                } catch (e: Exception) {
-                    onError(bodyStr)
-                }
+                } catch (e: Exception) { onError(bodyStr) }
             }
         })
-    }
-
-    private fun executePhoneAction(action: String, target: String) {
-        val service = AIControlService.instance
-        when (action.uppercase()) {
-            "OPEN_APP" -> openAppByName(target)
-            "CLICK" -> {
-                if (service == null) {
-                    Toast.makeText(this, "Pehla Access ON karo!", Toast.LENGTH_SHORT).show()
-                } else {
-                    service.clickByText(target) { msg, onConfirm ->
-                        runOnUiThread { showSafetyDialog(msg, onConfirm) }
-                    }
-                }
-            }
-            "TYPE" -> service?.typeText(target)
-            "SCROLL_DOWN" -> service?.scrollScreen("DOWN")
-            "SCROLL_UP" -> service?.scrollScreen("UP")
-            "BACK", "HOME", "RECENTS", "NOTIFICATIONS" -> service?.performGlobal(action.uppercase())
-            "SEARCH_YOUTUBE" -> {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(target)}")))
-            }
-            "SEARCH_GOOGLE" -> {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(target)}")))
-            }
-            "CALL" -> {
-                startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$target")))
-            }
-        }
-    }
-
-    private fun openAppByName(appName: String) {
-        val pm = packageManager
-        val intent = Intent(Intent.ACTION_MAIN, null).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
-        val apps = pm.queryIntentActivities(intent, 0)
-        val query = appName.lowercase().trim()
-
-        for (app in apps) {
-            val label = app.loadLabel(pm).toString().lowercase()
-            if (label.contains(query) || query.contains(label)) {
-                val launchIntent = pm.getLaunchIntentForPackage(app.activityInfo.packageName)
-                if (launchIntent != null) {
-                    startActivity(launchIntent)
-                    return
-                }
-            }
-        }
-        Toast.makeText(this, "'$appName' app mali nahi!", Toast.LENGTH_SHORT).show()
     }
 
     private fun showSafetyDialog(message: String, onConfirm: () -> Unit) {
@@ -884,7 +781,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         if (elevenKey.isEmpty()) {
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pari_tts")
-            handler.postDelayed({ onDone() }, 2000)
+            handler.postDelayed({ onDone() }, 1800)
             return
         }
 
