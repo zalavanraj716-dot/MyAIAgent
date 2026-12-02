@@ -257,7 +257,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val voiceTitle = TextView(this).apply {
-            text = "1. ElevenLabs Voice પસંદ કરો:"
+            text = "1. Sarvam AI Gujarati Voice પસંદ કરો:"
             setTypeface(null, Typeface.BOLD)
             textSize = 14f
         }
@@ -451,7 +451,7 @@ class MainActivity : AppCompatActivity() {
         if (!prefs.getString("groq_key", "").isNullOrEmpty()) count++
         if (!prefs.getString("gemini_key", "").isNullOrEmpty()) count++
         if (!prefs.getString("openrouter_key", "").isNullOrEmpty()) count++
-        if (!prefs.getString("eleven_key", "").isNullOrEmpty()) count++
+        if (!prefs.getString("sarvam_key", "").isNullOrEmpty()) count++
 
         btnApiKey.text = if (count >= 2) "🟢 $count/4" else if (count == 1) "🟡 1/4" else "🔴 0/4"
         btnApiKey.setTextColor(Color.parseColor(if (count >= 2) "#4ADE80" else if (count == 1) "#FACC15" else "#F87171"))
@@ -523,8 +523,8 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.getString("openrouter_key", ""))
         }
         val elevenInput = EditText(this).apply {
-            hint = "sk_... (Required for 4 Custom Voices)"
-            setText(prefs.getString("eleven_key", ""))
+            hint = "sk_... (Sarvam AI API Key)"
+            setText(prefs.getString("sarvam_key", ""))
         }
 
         layout.addView(TextView(this).apply { text = "1. Google Gemini API Key (Fastest):" })
@@ -533,7 +533,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(groqInput)
         layout.addView(TextView(this).apply { text = "\n3. OpenRouter API Key:" })
         layout.addView(openRouterInput)
-        layout.addView(TextView(this).apply { text = "\n4. ElevenLabs API Key (4 Voices):" })
+        layout.addView(TextView(this).apply { text = "\n4. Sarvam AI API Key (Gujarati Voices):" })
         layout.addView(elevenInput)
         scroll.addView(layout)
 
@@ -545,7 +545,7 @@ class MainActivity : AppCompatActivity() {
                     .putString("gemini_key", geminiInput.text.toString().trim())
                     .putString("groq_key", groqInput.text.toString().trim())
                     .putString("openrouter_key", openRouterInput.text.toString().trim())
-                    .putString("eleven_key", elevenInput.text.toString().trim())
+                    .putString("sarvam_key", elevenInput.text.toString().trim())
                     .apply()
                 refreshAllStatuses()
                 Toast.makeText(this, "All Keys Saved!", Toast.LENGTH_SHORT).show()

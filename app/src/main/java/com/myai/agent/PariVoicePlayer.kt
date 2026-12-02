@@ -7,9 +7,12 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
+import android.widget.Toast
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -21,8 +24,8 @@ object PariVoicePlayer {
 
     private val handler = Handler(Looper.getMainLooper())
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
     private var mediaPlayer: MediaPlayer? = null
@@ -46,74 +49,89 @@ object PariVoicePlayer {
     ) {
         val appCtx = context.applicationContext
         val prefs = appCtx.getSharedPreferences("MyAIPrefs", Context.MODE_PRIVATE)
-        val elevenKey = prefs.getString("eleven_key", "")?.trim() ?: ""
-        val voiceId = VoiceConfig.getSelectedVoiceId(appCtx).trim()
+        val sarvamKey = prefs.getString("sarvam_key", "")?.trim() ?: ""
+        val speaker = VoiceConfig.getSelectedVoiceId(appCtx).trim()
         val persona = VoiceConfig.getPersona(appCtx)
 
         stop()
 
-        if (elevenKey.isEmpty() || voiceId.isEmpty()) {
-            speakNaturalTts(appCtx, displayText, persona, onDone)
+        if (sarvamKey.isEmpty()) {
+            handler.post {
+                Toast.makeText(appCtx, "⚠️ Sarvam AI Key save nathi! 'Brains' ma key nakho.", Toast.LENGTH_SHORT).show()
+            }
+            speakFallbackTts(appCtx, displayText, persona, onDone)
             return
         }
 
-        val textForEleven = spokenText.ifBlank { displayText }
-        requestEleven(appCtx, elevenKey, voiceId, textForEleven, { bytes ->
-            playMp3Bytes(appCtx, bytes, onDone) {
-                speakNaturalTts(appCtx, displayText, persona, onDone)
+        val cleanText = displayText.trim().take(480)
+        requestSarvamTts(
+            apiKey = sarvamKey,
+            speaker = speaker,
+            text = cleanText,
+            onSuccessAudio = { wavBytes ->
+                playAudioBytes(appCtx, wavBytes, onDone) {
+                    speakFallbackTts(appCtx, displayText, persona, onDone)
+                }
+            },
+            onFail = { errMsg ->
+                handler.post {
+                    Toast.makeText(appCtx, "Sarvam Error: $errMsg", Toast.LENGTH_LONG).show()
+                }
+                speakFallbackTts(appCtx, displayText, persona, onDone)
             }
-        }, {
-            // Free tier 402 or quota error -> seamlessly use natural Girl/Boy TTS without error popup
-            speakNaturalTts(appCtx, displayText, persona, onDone)
-        })
+        )
     }
 
-    private fun requestEleven(
-        appCtx: Context,
+    private fun requestSarvamTts(
         apiKey: String,
-        voiceId: String,
+        speaker: String,
         text: String,
         onSuccessAudio: (ByteArray) -> Unit,
-        onFallback: () -> Unit
+        onFail: (String) -> Unit
     ) {
         val json = JSONObject().apply {
-            put("text", text)
-            put("model_id", "eleven_multilingual_v2")
-            put("voice_settings", JSONObject().apply {
-                put("stability", 0.35)
-                put("similarity_boost", 0.78)
-                put("style", 0.55)
-                put("use_speaker_boost", true)
-            })
+            put("inputs", JSONArray().put(text))
+            put("target_language_code", "gu-IN")
+            put("speaker", speaker)
+            put("model", "bulbul:v3")
+            put("pace", 1.0)
+            put("enable_preprocessing", true)
         }
 
         val body = json.toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder()
-            .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_44100_128")
-            .addHeader("xi-api-key", apiKey)
-            .addHeader("Accept", "audio/mpeg")
+            .url("https://api.sarvam.ai/text-to-speech")
+            .addHeader("api-subscription-key", apiKey)
             .post(body)
             .build()
 
         httpClient.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = onFallback()
+            override fun onFailure(call: Call, e: IOException) {
+                onFail(e.message ?: "Network error")
+            }
 
             override fun onResponse(call: Call, response: Response) {
+                val respStr = response.body?.string() ?: ""
                 if (!response.isSuccessful) {
-                    onFallback()
+                    onFail("HTTP ${response.code}: ${respStr.take(80)}")
                     return
                 }
-                val bytes = response.body?.bytes()
-                if (bytes != null && bytes.size > 100) {
-                    onSuccessAudio(bytes)
-                } else {
-                    onFallback()
+                try {
+                    val b64 = JSONObject(respStr).getJSONArray("audios").getString(0)
+                    val audioBytes = Base64.decode(b64, Base64.DEFAULT)
+                    if (audioBytes.size > 100) {
+                        onSuccessAudio(audioBytes)
+                    } else {
+                        onFail("Empty audio")
+                    }
+                } catch (e: Exception) {
+                    onFail(e.message ?: "Parse error")
                 }
             }
         })
     }
 
-    private fun playMp3Bytes(
+    private fun playAudioBytes(
         appCtx: Context,
         audioBytes: ByteArray,
         onDone: () -> Unit,
@@ -124,7 +142,7 @@ object PariVoicePlayer {
                 appCtx.cacheDir.listFiles()?.forEach {
                     if (it.name.startsWith("pari_tts_")) it.delete()
                 }
-                val tempFile = File(appCtx.cacheDir, "pari_tts_${System.currentTimeMillis()}.mp3")
+                val tempFile = File(appCtx.cacheDir, "pari_tts_${System.currentTimeMillis()}.wav")
                 FileOutputStream(tempFile).use { it.write(audioBytes) }
 
                 try { mediaPlayer?.release() } catch (_: Exception) {}
@@ -158,7 +176,7 @@ object PariVoicePlayer {
         }
     }
 
-    private fun speakNaturalTts(
+    private fun speakFallbackTts(
         appCtx: Context,
         text: String,
         persona: String,
@@ -169,14 +187,8 @@ object PariVoicePlayer {
                 val guLocale = Locale("gu", "IN")
                 val res = tts?.isLanguageAvailable(guLocale) ?: TextToSpeech.LANG_NOT_SUPPORTED
                 tts?.language = if (res >= TextToSpeech.LANG_AVAILABLE) guLocale else Locale("hi", "IN")
-
-                if (persona == "BOY") {
-                    tts?.setPitch(0.78f)
-                    tts?.setSpeechRate(1.04f)
-                } else {
-                    tts?.setPitch(1.18f)
-                    tts?.setSpeechRate(1.00f)
-                }
+                tts?.setPitch(if (persona == "BOY") 0.80f else 1.15f)
+                tts?.setSpeechRate(1.02f)
 
                 var finished = false
                 val completeOnce = {

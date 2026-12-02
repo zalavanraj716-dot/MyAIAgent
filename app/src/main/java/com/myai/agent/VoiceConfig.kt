@@ -7,10 +7,10 @@ data class VoiceOption(val id: String, val label: String)
 object VoiceConfig {
 
     val VOICES = listOf(
-        VoiceOption("EXAVITQu4vr4xnSDxMaL", "👩 Sarah (Sweet Girl)"),
-        VoiceOption("FGY2WhTYpPnrIDTdsKH5", "👩 Laura (Playful Girl)"),
-        VoiceOption("IKne3meq5aSn9XLyUdCD", "👨 Charlie (Friendly Boy)"),
-        VoiceOption("JBFqnCBsd6RMkjVDRZzb", "👨 George (Deep Boy)")
+        VoiceOption("priya", "👩 Priya (Sweet Gujarati Girl)"),
+        VoiceOption("kavya", "👩 Kavya (Playful Girl)"),
+        VoiceOption("shubh", "👨 Shubh (Friendly Boy)"),
+        VoiceOption("rohan", "👨 Rohan (Deep Boy)")
     )
 
     fun getSelectedVoiceId(context: Context): String {
