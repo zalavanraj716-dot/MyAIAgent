@@ -124,7 +124,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val json = JSONObject().apply {
-            put("model", "llama-3.3-70b-versatile")
+            put("model", "openai/gpt-oss-120b")
             put("messages", JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", "You are a helpful personal Android AI assistant. Reply concisely in the user's language."))
                 put(JSONObject().put("role", "user").put("content", userMessage))
